@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>发布台</title>
-<meta name="claude:search" content="一个人用的读稿发布台，也叫发稿台或翻译排版工具。贴原文链接、贴全文，或拖入 PDF、长截图，先取原文、做解读、判断值不值得译，由人决定后再译成中文、换模型核对、排成公众号、Medium、Substack 三个版本，管配图，逐项复制，记发布日期和链接，也能存档、删除和撤销。白底朱红线框，左边稿件列表，右边稿签分解读、对读、发布三步，数据都存在 Notion 台账。">
+<meta name="claude:search" content="一个人用的读稿发布台，也叫发稿台或翻译排版工具。贴原文链接、贴全文，或拖入 PDF、长截图，先取原文、做解读、判断值不值得译，由人决定后再译成中文、换模型核对、排成公众号、Medium、Substack 三个版本，管配图，逐项复制，记发布日期和链接，每周出一份排期草案，收各平台后台的阅读数、算哪类稿子读的人多，也能存档、删除和撤销。白底朱红线框，左边稿件列表，右边稿签分解读、对读、发布三步，数据都存在 Notion 台账。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;700&display=swap" media="print" onload="this.media='all'">
 <style>
@@ -302,6 +302,13 @@ details>summary.b{padding:0 13px}
 #reader img{max-width:100%;display:block;margin:auto}
 #reader .slot{border:1px dashed var(--red);padding:12px 14px;margin:0 0 19px;font-size:14px;color:var(--red)}
 #reader .slot img{margin-bottom:8px}
+#slip.nums>#head,#slip.nums>#stages,#slip.nums>#draft{display:none!important}
+#nums{padding:16px 22px 22px}#nums h3{font-size:16px;margin:20px 0 6px}#nums .gist{margin:12px 0}#nums .well{margin-top:22px}#nums .ph3{font-size:18px;padding-top:14px;border-top:1px solid var(--line)}
+.tick{display:flex;align-items:center;gap:7px;font-size:14px}.tick input{width:17px;height:17px;accent-color:var(--red);margin:0}
+.nt{overflow:auto;max-height:440px;border-bottom:1px solid var(--line)}.nt.tall{max-height:none}.nt table{border-collapse:collapse;width:100%;min-width:560px;font-size:14px}
+.nt th{position:sticky;top:0;background:var(--bg);text-align:left;font-weight:600;color:var(--mute);padding:4px 12px 6px 0;white-space:nowrap}
+.nt td{border-top:1px solid var(--line);padding:6px 12px 6px 0;vertical-align:top;overflow-wrap:anywhere}.nt td small{display:block;font-size:13px;color:var(--mute)}
+.nt .n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;padding-right:14px}.nt select{width:100%;max-width:270px;font-size:14px;padding:4px 6px}
 #toast{position:fixed;z-index:9;left:50%;bottom:22px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;max-width:min(92vw,640px);padding:9px 10px 9px 18px;background:var(--ink);color:var(--bg);border-radius:4px;font-size:15px}
 #toast button,#toast .b{background:none;border-color:color-mix(in srgb,var(--bg) 45%,transparent);color:inherit;min-height:32px}
 #small{display:none;position:fixed;z-index:8;right:16px;top:12px}
@@ -313,6 +320,7 @@ body.big #gz iframe,body.big #reader{height:calc(100dvh - 110px);max-height:none
 @media(pointer:coarse){.refs button{height:28px;padding:0 8px}.ln{min-height:0}}
 @media(max-width:640px){.verdict{grid-template-columns:minmax(0,1fr)}.one{font-size:19px}.wb{grid-template-columns:minmax(0,1fr)}.rec .end{margin-left:0}.flow li{grid-template-columns:46px minmax(0,1fr)}.pr{grid-template-columns:26px minmax(0,1fr);gap:0 10px}.pr .t{grid-column:2;border:0!important;padding:4px 0 0!important}.nm2 td:nth-child(3),.nm2 th:nth-child(3){display:none}.blk li{grid-template-columns:26px minmax(0,1fr) auto;gap:0 10px}.head,#draft{padding-inline:16px}#name{font-size:20px}#stages button{padding:8px 10px 9px;grid-template-columns:minmax(0,1fr)}#stages i{display:none}#sync{margin-left:0;width:100%;order:3}.top h1{font-size:25px}.top nav{margin-left:auto}.top nav .b{display:none}#links{flex-basis:100%}#collect{margin-left:auto}.plats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.plats .mk{display:none}.plats button{padding:5px 10px;justify-content:flex-start}.copy li{grid-template-columns:minmax(0,1fr) auto}.copy li>div{grid-column:1/-1;grid-row:2}.lead .end{margin-left:0}}
 </style>
+  <div id="nums" hidden></div>
   <div id="draft">
     <div id="orig" hidden></div>
     <div id="zh" hidden><div id="zhTop"></div><details id="names" hidden></details><div id="pairs"></div></div>
@@ -325,7 +333,8 @@ body.big #gz iframe,body.big #reader{height:calc(100dvh - 110px);max-height:none
   </div>
 </section>
 </main>
-<input id="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.html,.htm,.txt,.md" multiple hidden aria-label="选文件">
+<input id="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.html,.htm,.txt,.md,.xls,.xlsx,.csv" multiple hidden aria-label="选文件">
+<input id="numfile" type="file" accept=".xls,.xlsx,.csv,.tsv,image/*" multiple hidden aria-label="选后台数据">
 <input id="pic" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden aria-label="选配图">
 <button type="button" id="small" data-act="big">缩回去</button>
 <div id="toast" role="status" hidden></div>

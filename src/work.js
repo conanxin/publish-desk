@@ -1969,6 +1969,9 @@ export function setup(x) {
       return p ? lookOf(p) : 0;
     },
     ready: () => !!claude,
+    ask,
+    why,
+    eyes: () => (claude && lim?.images ? lim.images.maxCount || 1 : 0), // 一次能看几张图
     missOf: id => miss.get(id) || '',
     tier: () =>
       `<label>用的模型<select id="tier"><option value="default"${prefs.tier === 'complex' ? '' : ' selected'}>均衡</option><option value="complex"${prefs.tier === 'complex' ? ' selected' : ''}>更强，慢一些</option></select></label>`,

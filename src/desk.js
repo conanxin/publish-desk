@@ -19,6 +19,8 @@ import { compose, isNew, isOurs, layoutOf, srcText, viewText, zhText } from './p
 import { live, sameText } from './translate.js';
 import * as P from './pics.js';
 import { draft as draftOf, fitOf, openDays, other as nextFor, readFits } from './plan.js';
+import { setup as setupReaders } from './readers.js';
+import { isSheet } from './sheet.js';
 import { setup } from './work.js';
 
 /* ---------- 台账的列和平台 ---------- */
@@ -263,16 +265,16 @@ function toRow(x) {
 }
 const LEDGER = 'notion-query-data-sources';
 const listOf = r => {
-  if (!Array.isArray(r?.results)) throw { message: '台账返回的内容认不出来' };
-  return r.results.map(toRow);
+  if (!Array.isArray(r?.results)) throw { message: 'Notion 返回的内容认不出来' };
+  return r.results;
 };
 // 从不加筛选的视图里读整张表，次数不限
-async function viaView() {
+async function rowsIn(view) {
   const rows = [];
   let next;
   for (let i = 0; i < 40; i++) {
     const r = await call(LEDGER, {
-      data: { mode: 'view', view_url: config.view, page_size: 100, ...(next ? { start_cursor: next } : {}) },
+      data: { mode: 'view', view_url: view, page_size: 100, ...(next ? { start_cursor: next } : {}) },
     });
     rows.push(...listOf(r));
     next = r.has_more && r.next_cursor;
@@ -280,6 +282,7 @@ async function viaView() {
   }
   return rows;
 }
+const viaView = async () => (await rowsIn(config.view)).map(toRow);
 // 没有那个视图时按行查询，一次一百行，拿序号往下接
 async function viaRows() {
   const rows = [],
@@ -303,13 +306,13 @@ async function viaRows() {
   let last = null;
   for (let i = 0; i < 40; i++) {
     const r = await call(LEDGER, ask(last == null ? null : { operator: 'number_less_than', value: { type: 'exact', value: last } })),
-      got = listOf(r),
+      got = listOf(r).map(toRow),
       nums = got.map(x => x.p['序号']).filter(Number.isFinite);
     rows.push(...got);
     if (!r.has_more || !nums.length) break;
     last = Math.min(...nums);
   }
-  if (last != null) rows.push(...listOf(await call(LEDGER, ask({ operator: 'is_empty' }))));
+  if (last != null) rows.push(...listOf(await call(LEDGER, ask({ operator: 'is_empty' }))).map(toRow));
   return rows;
 }
 async function load() {
@@ -335,6 +338,7 @@ async function load() {
     S.at = new Date();
     hint('');
     loadFits();
+    nums.load();
   } catch (e) {
     S.fail = explain(e);
     hint(S.fail);
@@ -374,6 +378,43 @@ function write(row, props, label, undoing, back) {
       S.saving--;
       draw();
     });
+}
+// Notion 说太快了，就等一会儿再来
+async function again(fn) {
+  for (let i = 0; ; i++)
+    try {
+      return await fn();
+    } catch (e) {
+      if (i > 2 || !['rate_limited', 'server_unavailable'].includes(e?.code)) throw e;
+      await new Promise(ok => setTimeout(ok, 1500 * (i + 1)));
+    }
+}
+// 一次写好多行，两行两行地写。出了错就停下，返回那个错
+async function each(list, fn) {
+  let i = 0,
+    bad = null;
+  const lane = async () => {
+    while (!bad && i < list.length) {
+      const v = list[i++];
+      await again(() => fn(v)).catch(e => {
+        bad ||= e;
+      });
+    }
+  };
+  await Promise.all([lane(), lane()]);
+  return bad;
+}
+async function fill(list, tick) {
+  const many = [];
+  S.saving++;
+  const fail = await each(list, async ({ row, props }) => {
+    await call('notion-update-page', { page_id: row.id, command: 'update_properties', properties: props });
+    many.push({ id: row.id, before: Object.fromEntries(Object.keys(props).map(k => [k, row.p[k] ?? null])) });
+    apply(row, props);
+    tick();
+  });
+  S.saving--;
+  return { many, fail };
 }
 function undo() {
   const u = S.undo.pop();
@@ -538,6 +579,34 @@ const work = setup({
   },
 });
 Object.assign(act, work.act);
+const nums = setupReaders({
+  $,
+  put,
+  esc,
+  S,
+  PLATS,
+  PL,
+  call,
+  toast,
+  hex,
+  rowOf,
+  nameOf,
+  stOf,
+  dateOf,
+  dayText,
+  today,
+  work,
+  explain,
+  remember,
+  undo,
+  rowsIn,
+  again,
+  each,
+  fill,
+  now: () => prefs.sel,
+  draw: () => draw(),
+});
+Object.assign(act, nums.act);
 
 /* ---------- 画：顶上和列表 ---------- */
 let hintTimer;
@@ -664,7 +733,13 @@ async function loadFits() {
 }
 const fit = r => fitOf(r, S.fits);
 const badFit = () => (S.fits.size ? '这次没有读到补发建议，用的是上次读到的。' : '没有读到补发建议，先按体裁和主题分的。');
-const planX = w => ({ rows: S.rows, fits: S.fits, week: w, today: today(), ...plans[w] });
+// 几句话接成一段，每句都收住
+const lines = (...l) =>
+  l
+    .filter(Boolean)
+    .map(t => t.replace(/[。！？]?$/, m => m || '。'))
+    .join('');
+const planX = w => ({ rows: S.rows, fits: S.fits, week: w, today: today(), pull: nums.pull, ...plans[w] });
 // 这一周过了星期三就不再排，从下一周排起。前一周没定下来，后一周先不排
 function planAt(n) {
   const w = iso(monday(n));
@@ -729,7 +804,7 @@ function draftHTML(v, i, x, plan) {
   const r = rowOf(v.id),
     p = PL[v.k],
     days = openDays(x, plan, i);
-  return `<li class="dft"><button type="button" class="it" data-act="pick" data-id="${r.id}" data-k="${v.k}" aria-current="${r.id === prefs.sel}"><span class="nm">${esc(nameOf(r))}</span><span class="ms"><span class="mk draft" title="草案：发到${/^[A-Z]/.test(p.n) ? ' ' : ''}${p.n}">${p.m}</span></span><span class="on1 all">${esc([fit(r).why, BODY[bodyAt(r)] && BODY[bodyAt(r)] + '。'].filter(Boolean).join(''))}</span></button><div class="dops"><button type="button" class="quiet" data-act="replan" data-i="${i}" data-w="other">换一篇</button><select id="move-${i}" data-move="${i}" aria-label="改到哪天">${days.map(d => `<option value="${d}"${d === v.d ? ' selected' : ''}>${WD[toDate(d).getDay()]} ${toDate(d).getDate()} 日</option>`).join('')}</select><button type="button" class="quiet" data-act="replan" data-i="${i}" data-w="off">不排</button></div></li>`;
+  return `<li class="dft"><button type="button" class="it" data-act="pick" data-id="${r.id}" data-k="${v.k}" aria-current="${r.id === prefs.sel}"><span class="nm">${esc(nameOf(r))}</span><span class="ms"><span class="mk draft" title="草案：发到${/^[A-Z]/.test(p.n) ? ' ' : ''}${p.n}">${p.m}</span></span><span class="on1 all">${esc(lines(fit(r).why, nums.why(r, v.k), BODY[bodyAt(r)]))}</span></button><div class="dops"><button type="button" class="quiet" data-act="replan" data-i="${i}" data-w="other">换一篇</button><select id="move-${i}" data-move="${i}" aria-label="改到哪天">${days.map(d => `<option value="${d}"${d === v.d ? ' selected' : ''}>${WD[toDate(d).getDay()]} ${toDate(d).getDate()} 日</option>`).join('')}</select><button type="button" class="quiet" data-act="replan" data-i="${i}" data-w="off">不排</button></div></li>`;
 }
 function weekHTML() {
   const days = weekOf(),
@@ -764,7 +839,8 @@ function weekHTML() {
       ? `<div class="lead settle"><button type="button" class="go" data-act="settle"${S.saving ? ' disabled' : ''}>就这么排，写进台账</button>${plans[w] ? '<button type="button" class="quiet" data-act="replan" data-w="reset">重新排</button>' : ''}</div>`
       : (days.some(v => v.l.length) || S.week === 0 ? '' : `<p class="none">这一周没有记录${S.week > 0 ? '，也没有排' : ''}。</p>`) +
         (due ? `<p class="none">排了 ${due} 篇。点开那一篇，在“改天发”里能改日子。</p>` : '') +
-        (planNow() == null || planNow() === S.week ? '' : planLine()))
+        (planNow() == null || planNow() === S.week ? '' : planLine())) +
+    nums.block()
   );
 }
 const whenText = d => (d === today() ? '今天要发' : d < today() ? `原定 ${dayText(d)}，还没发` : `${dayText(d)}要发`);
@@ -791,6 +867,7 @@ function item(r, k) {
           plan && whenText(plan),
           r.p['主题'],
           r.p['体裁'],
+          typeof k === 'string' && nums.brief(r),
         ]
           .filter(Boolean)
           .join(' · '));
@@ -857,9 +934,10 @@ function sentLine(r) {
 // 发过一个平台的旧稿，写明还适合发到哪里
 function adviceOf(r) {
   if (stored(r) || stOf(r, 'md') === '已发布' || !doneOn(r).length || S.fitState === 'wait') return '';
-  const f = fit(r);
-  if (!f.why) return '';
-  return `<p class="sug"><b>${f.md ? `Medium：${esc(f.mdText)}` : f.ss > 1 ? 'Substack：写短评' : '不用再发'}</b><span>${esc(f.why)}</span>${web(f.old) ? `<a href="${esc(f.old)}" target="_blank" rel="noopener">看旧稿</a>` : ''}</p>`;
+  const f = fit(r),
+    n = nums.why(r, 'md');
+  if (!f.why && !n) return '';
+  return `<p class="sug"><b>${f.md ? `Medium：${esc(f.mdText)}` : f.ss > 1 ? 'Substack：写短评' : '不用再发'}</b><span>${esc(lines(f.why, n))}</span>${web(f.old) ? `<a href="${esc(f.old)}" target="_blank" rel="noopener">看旧稿</a>` : ''}</p>`;
 }
 function drawHead() {
   const r = cur(),
@@ -947,7 +1025,7 @@ function drawSheet() {
     PLATS.map(q => {
       const s = r ? stOf(r, q.k) : '',
         d = r ? dateOf(r, q.k) : '';
-      return `<button type="button" data-act="plat" data-k="${q.k}" aria-pressed="${prefs.plat === q.k}">${r ? mark(r, q) : `<span class="mk none">${q.m}</span>`}<span><b>${q.n}</b><small>${s === '已发布' ? (d ? dayText(d) + '发布' : '发过了') : s === '要发' ? (d ? dayText(d) + '要发' : '要发') : s === '不发' ? '不发' : '还没发'}</small></span></button>`;
+      return `<button type="button" data-act="plat" data-k="${q.k}" aria-pressed="${prefs.plat === q.k}">${r ? mark(r, q) : `<span class="mk none">${q.m}</span>`}<span><b>${q.n}</b><small>${s === '已发布' ? (d ? dayText(d) + '发布' : '发过了') + (r && nums.readOf(r, q.k) ? `，${nums.readOf(r, q.k).read.toLocaleString()} 人读` : '') : s === '要发' ? (d ? dayText(d) + '要发' : '要发') : s === '不发' ? '不发' : '还没发'}</small></span></button>`;
     }).join(''),
   );
   const key = k => `${id}:${p.k}:${k}`,
@@ -1883,6 +1961,7 @@ function reset(id, wait) {
   if (docId() === id && !wait) drawDraft();
 }
 function goto(id, list) {
+  nums.close();
   prefs.sel = id || null;
   S.alts = '';
   keep();
@@ -2223,6 +2302,7 @@ document.addEventListener('change', e => {
     r = cur(),
     id = t.id;
   if (t.dataset.fig) return figInput(t);
+  if (t.dataset.nums || id === 'numfill') return nums.change(t);
   if (t.dataset.move) {
     const k = iso(monday()),
       x = planX(k),
@@ -2390,6 +2470,7 @@ const other = (id, again) => ({
 });
 async function intakeFiles(files, fresh) {
   if (!ready()) return;
+  if ([...files].every(isSheet)) return nums.files([...files]); // 后台导出的表格，不是稿子
   const list = [...files],
     pdfs = list.filter(isPDF),
     id = !fresh && waiting();
@@ -2436,6 +2517,10 @@ function pasted(e, top) {
     files = [...c.files],
     html = c.getData('text/html'),
     text = c.getData('text/plain');
+  if (mcp && !S.loading && nums.paste(html, text, files, top)) {
+    e.preventDefault();
+    return;
+  }
   if (files.length && !text.trim()) {
     e.preventDefault();
     intakeFiles(files);
@@ -2491,6 +2576,7 @@ $('undo').onclick = undo;
 $('refresh').onclick = () => (mcp ? load() : boot());
 $('back').onclick = () => {
   pull();
+  nums.close();
   document.body.classList.remove('open');
   $('list').scrollIntoView();
 };
@@ -2498,6 +2584,11 @@ $('file').onchange = e => {
   const l = [...e.target.files];
   e.target.value = '';
   if (l.length) S.toNew ? intakeFiles(l) : work.files(l);
+};
+$('numfile').onchange = e => {
+  const l = [...e.target.files];
+  e.target.value = '';
+  if (l.length) nums.files(l);
 };
 $('pic').onchange = e => {
   const l = [...e.target.files];
@@ -2528,11 +2619,12 @@ for (const type of ['dragover', 'dragleave', 'drop'])
     if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
     e.preventDefault();
     const slip = !!e.target.closest?.('#slip');
-    for (const k of ['drop', 'well']) $(k)?.classList.toggle('over', type === 'dragover' && slip);
-    $('add').classList.toggle('over', type === 'dragover' && !(slip && ($('well') || !$('drop').hidden)));
+    for (const k of ['drop', 'well', 'numwell']) $(k)?.classList.toggle('over', type === 'dragover' && slip);
+    $('add').classList.toggle('over', type === 'dragover' && !nums.isOpen() && !(slip && ($('well') || !$('drop').hidden)));
     if (type === 'drop' && e.dataTransfer.files.length) {
       const l = [...e.dataTransfer.files];
-      forThis(l, e.target) ? work.files(l) : intakeFiles(l);
+      if (nums.isOpen() && slip) nums.files(l);
+      else forThis(l, e.target) ? work.files(l) : intakeFiles(l);
     }
   });
 let saver;

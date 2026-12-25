@@ -99,7 +99,7 @@ export function fitOf(r, fits) {
 
 /* ---------- 一周怎么排 ---------- */
 const LIVE = ['要发', '已发布'];
-function board({ rows, fits, week, no = [] }) {
+function board({ rows, fits, week, no = [], pull }) {
   const all = daysOf(week),
     out = [], // 草案：{ k, d, id }
     row = new Map(rows.map(r => [r.id, r])),
@@ -132,7 +132,7 @@ function board({ rows, fits, week, no = [] }) {
   // 同一主题不在相邻两天，也不在同一天
   const clash = (r, k, d) => !!r.p['主题'] && [-1, 0, 1].some(n => topicsOn(k, add(d, n)).includes(r.p['主题']));
   const fits1 = (r, k, d) => can(r, k) && level(r, k) >= 2 && gap(r.p['时效'], d) != null && after(r, k, d) && !clash(r, k, d);
-  // 时效 25，平台匹配 25，正文在手 20，主题间隔 15
+  // 时效 25，平台匹配 25，正文在手 20，主题间隔 15，读的人多不多 15。没有阅读数据时，最后一项都算 7
   const score = (r, k, d) => {
     const s = r.p['时效'],
       f = fit(r),
@@ -141,7 +141,8 @@ function board({ rows, fits, week, no = [] }) {
       (SEASON[s] ? 25 - Math.min(10, Math.abs(gap(s, d))) : s === '近期' ? 18 : 8) +
       (level(r, k) === 3 ? 25 : 12) +
       (r.p['排版文件在哪'] === '台账' ? 20 : f.text ? 16 : r.p['译稿页'] ? 8 : 2) +
-      (same ? 5 : 15)
+      (same ? 5 : 15) +
+      (pull ? pull(r, k) : 7)
     );
   };
   const left = k => rows.filter(r => !no.includes(k + r.id) && !out.some(v => v.k === k && v.id === r.id));
