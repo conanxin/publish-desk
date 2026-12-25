@@ -90,6 +90,13 @@ main{display:grid;grid-template-columns:316px minmax(0,1fr);gap:30px;align-items
 .it .sb.bad{color:var(--red)}
 .it .on1{grid-column:1/-1;font-size:13px;line-height:1.5;color:var(--mute);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .it .ms{grid-column:2;grid-row:1;display:flex;gap:3px;padding-top:1px}
+.mk.draft{border:1px dashed var(--red);color:var(--red)}
+.dft{border-left:3px solid var(--red);background:var(--wash)}.dft .it{background:none}
+.it .on1.all{display:block}
+.dops{display:flex;align-items:center;gap:2px;padding:0 4px 6px}
+.dops button{min-height:32px;font-size:13px}
+.dops select{font-size:13px;padding:3px 4px;min-height:32px;color:var(--mute);border-color:var(--line)}
+.settle{margin:14px 0 6px}
 .empty{padding:22px 4px;color:var(--mute);max-width:34em}
 .empty button{margin-top:10px}
 </style>
@@ -122,6 +129,7 @@ main{display:grid;grid-template-columns:316px minmax(0,1fr);gap:30px;align-items
 .facts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin-top:6px;font-size:14px;color:var(--mute)}
 .facts input{font-size:14px;padding:4px 8px;width:min(100%,330px)}
 .facts button{min-height:28px;font-size:13px}
+.sug{margin:8px 0 0;font-size:14px;color:var(--mute);max-width:56em}.sug b{font:600 14px/1.6 var(--serif);color:var(--ink);margin-right:10px}.sug a{margin-left:8px}
 .chip{border:1px solid var(--edge);border-radius:2px;padding:0 7px;font:600 13px/1.6 var(--serif);color:var(--ink)}
 #said{margin-left:auto}
 .need{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:10px;padding:8px 12px;background:var(--wash);font-size:14px}

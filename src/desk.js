@@ -1,8 +1,24 @@
 import config from './config.js';
-import { convert, pack, unpack, takePair, fromPage, readLinks, isArticle, sameURL, cleanURL, esc } from './marks.js';
+import {
+  convert,
+  pack,
+  unpack,
+  takePair,
+  fromPage,
+  filesIn,
+  textsIn,
+  linksIn,
+  fromMd,
+  readLinks,
+  isArticle,
+  sameURL,
+  cleanURL,
+  esc,
+} from './marks.js';
 import { compose, isNew, isOurs, layoutOf, srcText, viewText, zhText } from './page.js';
 import { live, sameText } from './translate.js';
 import * as P from './pics.js';
+import { draft as draftOf, fitOf, openDays, other as nextFor, readFits } from './plan.js';
 import { setup } from './work.js';
 
 /* ---------- 台账的列和平台 ---------- */
@@ -318,6 +334,7 @@ async function load() {
     S.rows = [...new Map(rows.filter(x => x.id && !(x.p['备注'] || '').startsWith(GONE)).map(x => [x.id, x])).values()];
     S.at = new Date();
     hint('');
+    loadFits();
   } catch (e) {
     S.fail = explain(e);
     hint(S.fail);
@@ -362,6 +379,12 @@ function undo() {
   const u = S.undo.pop();
   if (!u) return;
   if (u.gone) return restore(u);
+  if (u.many) {
+    for (const v of u.many) if (rowOf(v.id)) write(rowOf(v.id), v.before, '', 'quiet');
+    if (u.then) u.then();
+    draw();
+    return toast('已撤销：' + u.label);
+  }
   const row = rowOf(u.id);
   if (!row) return draw();
   write(row, u.before, '已撤销：' + u.label, true);
@@ -562,6 +585,16 @@ function groupOf(r) {
   return { 已定稿: 'ready', 待校: 'proof', 已解读: 'pick' }[s] || 'wait';
 }
 const once = r => !stored(r) && doneOn(r).length === 1 && !planOn(r).length && PLATS.some(p => !stOf(r, p.k));
+// 补发：按适不适合 Medium 分开。已经发过 Medium 的，单列在后面
+const ONCE = [
+  ['适合发 Medium', 'md', f => f.md === 3],
+  ['可以发 Medium', 'md', f => f.md === 2],
+  ['先放一放', 'md', f => f.md === 1],
+  ['挑几条写短评，发 Substack', 'ss', f => f.ss > 1],
+  ['不用再发', '', () => true],
+  ['只发过 Medium', 'gz', () => false],
+];
+const onceOf = r => (stOf(r, 'md') ? '只发过 Medium' : ONCE.find(g => g[2](fit(r)))[0]);
 const GROUPS = [
   ['ready', '可以发了'],
   ['proof', '等你对读'],
@@ -571,7 +604,7 @@ const GROUPS = [
 ];
 const TABS = [
   ['hand', '手上', r => groupOf(r)],
-  ['week', '本周'],
+  ['week', '排期'],
   ['once', '补发', once],
   ['store', '存档', stored],
   ['all', '全部', () => true],
@@ -587,10 +620,10 @@ function nextOf(id) {
   }
   return '';
 }
-function monday() {
+function monday(n = S.week) {
   const d = new Date();
   d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + S.week * 7);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + n * 7);
   return d;
 }
 function weekOf() {
@@ -609,30 +642,139 @@ function weekOf() {
     }
   return days;
 }
-const sentIn = days => days.reduce((n, x) => n + x.l.filter(v => v[2] === '已发布').length, 0);
+
+/* ---------- 规划：草案只留在这里，点了确认才写进台账 ---------- */
+const plans = store.get('plans', {}); // 每周改过什么：留下的 pins、换掉的 no、不排的 off、定好的 shut
+S.fits = new Map();
+S.fitState = '';
+S.texts = new Map(Object.entries(store.get('texts', {})));
+async function loadFits() {
+  if (!hex(config.plan?.page)) return;
+  S.fitState ||= 'wait';
+  try {
+    const m = readFits(await pageBody(hex(config.plan.page)));
+    if (!m.size) throw { message: '那一页里没有认出“补发建议”的表' };
+    S.fits = m;
+    S.fitState = 'ok';
+  } catch (e) {
+    S.fitState = 'bad';
+    S.fitFail = explain(e);
+  }
+  draw();
+}
+const fit = r => fitOf(r, S.fits);
+const badFit = () => (S.fits.size ? '这次没有读到补发建议，用的是上次读到的。' : '没有读到补发建议，先按体裁和主题分的。');
+const planX = w => ({ rows: S.rows, fits: S.fits, week: w, today: today(), ...plans[w] });
+// 这一周过了星期三就不再排，从下一周排起。前一周没定下来，后一周先不排
+function planAt(n) {
+  const w = iso(monday(n));
+  if (n < 0 || S.fitState === 'wait' || !S.rows.length || plans[w]?.shut) return [];
+  if (n === 0 && (new Date().getDay() + 6) % 7 > 2) return [];
+  for (let i = 1; i < n; i++) {
+    const v = iso(monday(i));
+    if (!plans[v]?.shut && draftOf(planX(v)).length) return [];
+  }
+  return draftOf(planX(w));
+}
+const planNow = () => [0, 1].find(n => planAt(n).length);
+function savePlan(w, v) {
+  for (const k of Object.keys(plans)) if (k < iso(monday(0))) delete plans[k];
+  v ? (plans[w] = v) : delete plans[w];
+  store.set('plans', plans);
+}
+const planLine = () => {
+  const n = planNow();
+  return n == null
+    ? ''
+    : `<button type="button" class="fold" data-act="plan">${n ? '下周' : '这一周'}的草案 ${planAt(n).length} 篇，等你看　去看看</button>`;
+};
+// 旧稿的正文在哪里：台账里、译稿页里，还是要人拿文件来
+const bodyAt = r => (r.p['排版文件在哪'] === '台账' ? 'here' : web(r.p['译稿页']) ? S.texts.get(r.id) : 'none');
+const whereOf = o => (o.files.some(f => f.web) ? 'file' : o.texts.length || o.files.length ? 'page' : 'none');
+const BODY = { file: '译稿页里附着排版文件', page: '译稿页里有全文', none: '译稿页里没有全文，发的时候要你把排版文件拖进来' };
+// 先看这一页，这一页没有译稿，再看它链接到的“全译”页
+async function oldPage(r, id = hex(r.p['译稿页']), deep = true) {
+  const x = await call('notion-fetch', { id }),
+    body = contentOf(x?.text),
+    name = String(x?.title || ''),
+    // 页名里去掉“深读与中文全译”这类交代，剩下的就是题目
+    title = name
+      .split('｜')
+      .filter(t => !/全译|深读|精读|细读|解读|复盘|排版|发布稿|核查|查证|中译/.test(t))
+      .join('｜'),
+    o = { title, part: !!(x?.truncated || x?.metadata?.truncated), files: filesIn(body), texts: textsIn(body, name) };
+  if (deep && !o.files.length && !o.texts.length)
+    for (const l of linksIn(x?.text).filter(v => v.id !== id)) {
+      const n = await oldPage(r, l.id, false).catch(() => null);
+      if (n?.files.length || n?.texts.length) return { ...n, title: title || n.title };
+    }
+  return o;
+}
+const peeking = new Set();
+async function peek(l) {
+  for (const r of l) {
+    if (!mcp || !r || bodyAt(r) || peeking.has(r.id)) continue;
+    peeking.add(r.id);
+    try {
+      const o = await oldPage(r);
+      S.texts.set(r.id, whereOf(o));
+      store.set('texts', Object.fromEntries(S.texts));
+      drawList();
+    } catch {
+      /* 没查到就不写，打开那篇时再查 */
+    }
+  }
+}
+function draftHTML(v, i, x, plan) {
+  const r = rowOf(v.id),
+    p = PL[v.k],
+    days = openDays(x, plan, i);
+  return `<li class="dft"><button type="button" class="it" data-act="pick" data-id="${r.id}" data-k="${v.k}" aria-current="${r.id === prefs.sel}"><span class="nm">${esc(nameOf(r))}</span><span class="ms"><span class="mk draft" title="草案：发到${/^[A-Z]/.test(p.n) ? ' ' : ''}${p.n}">${p.m}</span></span><span class="on1 all">${esc([fit(r).why, BODY[bodyAt(r)] && BODY[bodyAt(r)] + '。'].filter(Boolean).join(''))}</span></button><div class="dops"><button type="button" class="quiet" data-act="replan" data-i="${i}" data-w="other">换一篇</button><select id="move-${i}" data-move="${i}" aria-label="改到哪天">${days.map(d => `<option value="${d}"${d === v.d ? ' selected' : ''}>${WD[toDate(d).getDay()]} ${toDate(d).getDate()} 日</option>`).join('')}</select><button type="button" class="quiet" data-act="replan" data-i="${i}" data-w="off">不排</button></div></li>`;
+}
 function weekHTML() {
   const days = weekOf(),
     a = days[0].d,
     z = days[6].d,
-    due = days.reduce((n, x) => n + x.l.length, 0) - sentIn(days);
+    w = days[0].k,
+    x = planX(w),
+    plan = planAt(S.week),
+    due = days.reduce((n, v) => n + v.l.filter(q => q[2] === '要发').length, 0);
+  if (plan.length) peek(plan.map(v => rowOf(v.id)));
+  const by = Object.fromEntries(PLATS.map(p => [p.k, plan.filter(v => v.k === p.k).length])),
+    many = PLATS.filter(p => by[p.k])
+      .map(p => `${p.s}${by[p.k]} 篇`)
+      .join('，');
   return (
     `<div class="wk"><b>${a.getMonth() + 1} 月 ${a.getDate()} 日至 ${z.getMonth() + 1} 月 ${z.getDate()} 日</b><button type="button" class="quiet" data-act="week" data-n="-1">上一周</button><button type="button" class="quiet" data-act="week" data-n="1">下一周</button></div>` +
+    (plan.length
+      ? `<p class="none"><b>草案：${many}。</b>还没写进台账，改好再点最下面的按钮。${by.gz ? '' : '公众号留给当天的新稿。'}${S.fitState === 'bad' ? badFit() : ''}</p>`
+      : '') +
     days
-      .filter(x => x.l.length || x.k === today())
+      .filter(v => v.l.length || v.k === today() || plan.some(q => q.d === v.k))
       .map(
-        x =>
-          `<h3${x.k === today() ? ' class="now"' : ''}>${WD[x.d.getDay()]} ${x.d.getMonth() + 1} 月 ${x.d.getDate()} 日${x.k === today() ? '，今天' : ''}</h3>${x.l.length ? `<ul>${x.l.map(([r, p, s]) => `<li><button type="button" class="it" data-act="pick" data-id="${r.id}" data-k="${p.k}"><span class="nm">${esc(nameOf(r))}</span><span class="ms">${mark(r, p)}</span>${s === '要发' ? '<span class="sb">要发</span>' : ''}</button></li>`).join('')}</ul>` : '<p class="none">还没有记发布。</p>'}`,
+        v =>
+          `<h3${v.k === today() ? ' class="now"' : ''}>${WD[v.d.getDay()]} ${v.d.getMonth() + 1} 月 ${v.d.getDate()} 日${v.k === today() ? '，今天' : ''}</h3>${
+            v.l.length || plan.some(q => q.d === v.k)
+              ? `<ul>${v.l.map(([r, p, s]) => `<li><button type="button" class="it" data-act="pick" data-id="${r.id}" data-k="${p.k}" aria-current="${r.id === prefs.sel}"><span class="nm">${esc(nameOf(r))}</span><span class="ms">${mark(r, p)}</span>${s === '要发' ? `<span class="sb">${v.k < today() ? '过了日子，还没发' : '要发'}</span>` : ''}</button></li>`).join('')}${plan.map((q, i) => (q.d === v.k ? draftHTML(q, i, x, plan) : '')).join('')}</ul>`
+              : '<p class="none">还没有记发布。</p>'
+          }`,
       )
       .join('') +
-    (days.some(x => x.l.length) || S.week === 0 ? '' : '<p class="none">这一周没有记录。</p>') +
-    (due ? `<p class="none">还有 ${due} 篇排在这一周。</p>` : '')
+    (plan.length
+      ? `<div class="lead settle"><button type="button" class="go" data-act="settle"${S.saving ? ' disabled' : ''}>就这么排，写进台账</button>${plans[w] ? '<button type="button" class="quiet" data-act="replan" data-w="reset">重新排</button>' : ''}</div>`
+      : (days.some(v => v.l.length) || S.week === 0 ? '' : `<p class="none">这一周没有记录${S.week > 0 ? '，也没有排' : ''}。</p>`) +
+        (due ? `<p class="none">排了 ${due} 篇。点开那一篇，在“改天发”里能改日子。</p>` : '') +
+        (planNow() == null || planNow() === S.week ? '' : planLine()))
   );
 }
-function item(r) {
-  const plan = planOn(r)
-      .map(p => dateOf(r, p.k))
-      .filter(Boolean)
-      .sort()[0],
+const whenText = d => (d === today() ? '今天要发' : d < today() ? `原定 ${dayText(d)}，还没发` : `${dayText(d)}要发`);
+const planDay = r =>
+  planOn(r)
+    .map(p => dateOf(r, p.k))
+    .filter(Boolean)
+    .sort()[0];
+function item(r, k) {
+  const plan = planDay(r),
     run = work.lineOf(r.id),
     miss = !run && work.missOf(r.id);
   const s = r.p['稿件状态'],
@@ -646,20 +788,21 @@ function item(r) {
           ['收件', '翻译中'].includes(s) && s,
           read && s === '已解读' && w,
           needs(r).join('、'),
-          plan && dayText(plan) + '要发',
+          plan && whenText(plan),
           r.p['主题'],
           r.p['体裁'],
         ]
           .filter(Boolean)
           .join(' · '));
-  return `<li><button type="button" class="it" data-act="pick" data-id="${r.id}" aria-current="${r.id === prefs.sel}"><span class="nm">${esc(nameOf(r))}</span><span class="ms">${PLATS.map(p => mark(r, p)).join('')}</span><span class="sb${miss ? ' bad' : ''}">${esc(sub)}</span>${read && r.p['一句话'] ? `<span class="on1">${esc(r.p['一句话'])}</span>` : ''}</button></li>`;
+  const more = typeof k === 'string' ? fit(r).why : read && r.p['一句话'];
+  return `<li><button type="button" class="it" data-act="pick" data-id="${r.id}"${typeof k === 'string' && k ? ` data-k="${k}"` : ''} aria-current="${r.id === prefs.sel}"><span class="nm">${esc(nameOf(r))}</span><span class="ms">${PLATS.map(p => mark(r, p)).join('')}</span><span class="sb${miss ? ' bad' : ''}">${esc(sub)}</span>${more ? `<span class="on1">${esc(more)}</span>` : ''}</button></li>`;
 }
 function drawList() {
   put(
     $('tabs'),
     TABS.map(
       ([k, n, f]) =>
-        `<button type="button" data-act="tab" data-k="${k}" aria-pressed="${prefs.tab === k}">${n} <small>${k === 'week' ? sentIn(weekOf()) : S.rows.filter(f).length}</small></button>`,
+        `<button type="button" data-act="tab" data-k="${k}" aria-pressed="${prefs.tab === k}">${n} <small>${k === 'week' ? S.rows.reduce((m, r) => m + planOn(r).length, 0) : S.rows.filter(f).length}</small></button>`,
     ).join(''),
   );
   const q = S.q.trim().toLowerCase(),
@@ -675,17 +818,28 @@ function drawList() {
   else if (!rows.length)
     h = q
       ? `<div class="empty">没有找到“${esc(S.q.trim())}”。</div>`
-      : `<div class="empty">${prefs.tab === 'store' ? '还没有存档的稿子。读完不想译、译完不想发的，点“存档”就到这里。' : '手上没有稿子。在上面贴一个链接，或者拖一份 PDF、截图进来。'}</div>`;
+      : (prefs.tab === 'hand' ? planLine() : '') +
+        `<div class="empty">${{ store: '还没有存档的稿子。读完不想译、译完不想发的，点“存档”就到这里。', once: '没有等着补发的稿子。' }[prefs.tab] || '手上没有稿子。在上面贴一个链接，或者拖一份 PDF、截图进来。'}</div>`;
+  else if (prefs.tab === 'once' && !q)
+    h =
+      (S.fitState === 'bad' ? `<p class="none">${badFit()}${esc(S.fitFail)}</p>` : '') +
+      ONCE.map(([n, plat, f]) => {
+        const g = rows.filter(r => onceOf(r) === n).sort((x, y) => fit(x).rank - fit(y).rank);
+        return g.length ? `<h3>${n} ${g.length}</h3><ul>${g.map(r => item(r, plat)).join('')}</ul>` : '';
+      }).join('');
   else if (prefs.tab === 'hand' && !q)
-    h = GROUPS.map(([k, n]) => {
-      const g = rows.filter(r => groupOf(r) === k);
-      if (!g.length) return '';
-      if (k !== 'need') return `<h3>${n} ${g.length}</h3><ul>${g.map(item).join('')}</ul>`;
-      const on = prefs.unfold || g.some(r => r.id === prefs.sel);
-      return `<button type="button" class="fold" data-act="fold" aria-expanded="${on}">${n} ${g.length}　${on ? '收起' : '展开'}</button>${on ? `<ul>${g.map(item).join('')}</ul>` : ''}`;
-    }).join('');
+    h =
+      planLine() +
+      GROUPS.map(([k, n]) => {
+        const g = rows.filter(r => groupOf(r) === k);
+        if (!g.length) return '';
+        if (k === 'ready') g.sort((x, y) => ((planDay(x) || '9') < (planDay(y) || '9') ? -1 : 1));
+        if (k !== 'need') return `<h3>${n} ${g.length}</h3><ul>${g.map(r => item(r)).join('')}</ul>`;
+        const on = prefs.unfold || g.some(r => r.id === prefs.sel);
+        return `<button type="button" class="fold" data-act="fold" aria-expanded="${on}">${n} ${g.length}　${on ? '收起' : '展开'}</button>${on ? `<ul>${g.map(r => item(r)).join('')}</ul>` : ''}`;
+      }).join('');
   else
-    h = `<h3>${q ? `找到 ${rows.length} 篇` : { once: '只发过一个平台的，挑一篇做别的版本', store: '不发的都在这里，随时能拿回来' }[prefs.tab] || '新的在上面'}</h3><ul>${rows.map(item).join('')}</ul>`;
+    h = `<h3>${q ? `找到 ${rows.length} 篇` : { store: '不发的都在这里，随时能拿回来' }[prefs.tab] || '新的在上面'}</h3><ul>${rows.map(r => item(r)).join('')}</ul>`;
   put($('items'), h);
 }
 
@@ -699,6 +853,13 @@ function sentLine(r) {
   if (stored(r)) return d.length ? '发过，也存档了' : '存档了';
   if (d.length) return d.map(x => x.n).join('、') + ' 发过了';
   return p ? `${p.n} ${dateOf(r, p.k) ? dayText(dateOf(r, p.k)) + '发' : '要发'}` : '还没发';
+}
+// 发过一个平台的旧稿，写明还适合发到哪里
+function adviceOf(r) {
+  if (stored(r) || stOf(r, 'md') === '已发布' || !doneOn(r).length || S.fitState === 'wait') return '';
+  const f = fit(r);
+  if (!f.why) return '';
+  return `<p class="sug"><b>${f.md ? `Medium：${esc(f.mdText)}` : f.ss > 1 ? 'Substack：写短评' : '不用再发'}</b><span>${esc(f.why)}</span>${web(f.old) ? `<a href="${esc(f.old)}" target="_blank" rel="noopener">看旧稿</a>` : ''}</p>`;
 }
 function drawHead() {
   const r = cur(),
@@ -730,7 +891,7 @@ function drawHead() {
     .join(
       '',
     )}${stored(r) ? '<span class="chip">存档</span><button type="button" data-act="unstore">拿回手上</button>' : ''}<span id="said" role="status"></span></div>
-  ${needs(r)
+  ${adviceOf(r)}${needs(r)
     .map(
       n =>
         `<div class="need"><span>${esc(n)}</span><button type="button" data-act="need" data-k="${esc(n)}" data-ok="1">补好了</button><button type="button" class="quiet" data-act="need" data-k="${esc(n)}">不用补</button></div>`,
@@ -1103,7 +1264,13 @@ function readFields(d) {
     const e = d.getElementById(k);
     return e ? (e.value ?? e.getAttribute('value') ?? e.textContent ?? '') : '';
   };
-  const doc = { ...blankDoc(), title: val('title'), digest: val('digest'), url: val('url'), text: val('edit').replace(/\r/g, '') };
+  const doc = {
+    ...blankDoc(),
+    title: val('title'),
+    digest: val('digest'),
+    url: val('url') || val('origin'),
+    text: val('edit').replace(/\r/g, ''),
+  };
   const box = k => {
     const e = d.getElementById(k);
     return e?.content || e;
@@ -1465,14 +1632,106 @@ function drawDrop(r) {
     );
     return;
   }
-  const where = r?.p['排版文件在哪'],
-    kept = r && where && !['没有查到', '台账'].includes(where),
-    wait = r && work.fresh(r);
+  const where = r.p['排版文件在哪'],
+    kept = where && !['没有查到', '台账'].includes(where),
+    wait = work.fresh(r),
+    old = web(r.p['译稿页']) && where !== '台账',
+    look = S.old?.id === r.id ? S.old : null,
+    file = '<button type="button" data-act="file">选排版文件</button>',
+    paste =
+      '<details><summary>没有文件，直接贴译稿</summary><textarea id="paste" aria-label="贴译稿" placeholder="一行一段。小标题写成 ## 小标题，引语写成 > 引语"></textarea><button type="button" data-act="paste">用这段文字</button></details>';
+  if (!old) {
+    put(
+      $('drop'),
+      `<p>${wait ? '这篇还没有译稿。译好以后，三个平台的版本会排在这里。手上已经有译稿的，' : kept ? `这篇的排版文件记在 ${esc(where)}。要做别的平台的版本，` : '要做别的平台的版本，'}把排版 HTML 拖到这里。</p><div class="lead">${file}</div>${paste}`,
+    );
+    return;
+  }
+  const page = `<a class="b quiet" href="${esc(r.p['译稿页'])}" target="_blank" rel="noopener">打开译稿页</a>`;
   put(
     $('drop'),
-    `<p>${wait ? '这篇还没有译稿。译好以后，三个平台的版本会排在这里。手上已经有译稿的，' : kept ? `这篇的排版文件记在 ${esc(where)}。要做别的平台的版本，` : '要做别的平台的版本，'}把排版 HTML 拖到这里。</p>
-    <div class="lead"><button type="button" data-act="file">选排版文件</button></div><details><summary>没有文件，直接贴译稿</summary><textarea id="paste" aria-label="贴译稿" placeholder="一行一段。小标题写成 ## 小标题，引语写成 > 引语"></textarea><button type="button" data-act="paste">用这段文字</button></details>`,
+    look?.busy
+      ? '<p>正在读译稿页。</p>'
+      : look?.list?.length
+        ? `<p>${esc(look.say || '')}译稿页里有 ${look.list.length} 份，用哪一份？</p><div class="lead">${look.list.map((o, i) => `<button type="button" data-act="old" data-n="${i}" class="${i ? '' : 'go'}">${esc(o.name)}</button>`).join('')}</div>`
+        : look?.fail
+          ? `<p>${esc(look.fail)}${kept ? `排版文件记在 ${esc(where)}，` : ''}把排版 HTML 拖到这里也行。</p><div class="lead">${file}<button type="button" data-act="old">再取一次</button>${page}</div>${paste}`
+          : `<p>译稿在 Notion 的译稿页里，取过来就能排成三个平台的版本。</p><div class="lead"><button type="button" class="go" data-act="old">从译稿页取稿</button>${file}${page}</div>${paste}`,
   );
+}
+// 从译稿页取稿：页里附的排版文件优先，没有或者取不来，就取写成文字的译文
+const niceName = s =>
+  s
+    .replace(/\.(html?|txt|md)$/i, '')
+    .replace(/^公众号排版[_\s-]*/, '')
+    .replace(/_/g, ' ');
+async function takeOld(r, n) {
+  const id = r.id,
+    show = v => {
+      S.old = { id, ...v };
+      if (prefs.sel === id) drawDrop(cur());
+    },
+    had = S.old?.id === id && S.old.list ? S.old : null;
+  let { list, rest, say = '' } = had || {};
+  show({ busy: true });
+  try {
+    if (!list) {
+      const o = await oldPage(r),
+        html = o.files.filter(f => f.web).map(f => ({ name: niceName(f.name), ref: f.ref, web: true })),
+        text = [
+          ...o.texts.map(t => ({ name: `${t.name}，${(t.size / 1e4).toFixed(1)} 万字`, t })),
+          ...o.files.filter(f => !f.web).map(f => ({ name: niceName(f.name), ref: f.ref })),
+        ].map(v => ({ ...v, title: o.title, part: o.part }));
+      S.texts.set(id, whereOf(o));
+      store.set('texts', Object.fromEntries(S.texts));
+      [list, rest] = html.length ? [html, text] : [text, []];
+      if (!list.length) return show({ fail: '译稿页里没有附排版文件，也没有写着“全译”的一节。' });
+      if (list.length > 1) return show({ list, rest });
+    }
+    let got;
+    try {
+      got = await readOld(list[n || 0]);
+    } catch (e) {
+      if (!rest?.length) throw e;
+      say = `排版文件没有取到（${e?.code === 'response_too_large' ? '带着图，太大了' : explain(e).replace(/。$/, '')}），用的是译文的文字，图和版式要再看。`;
+      if (rest.length > 1) return show({ list: rest, rest: [], say });
+      got = await readOld(rest[0]);
+    }
+    const { doc, note } = got;
+    doc.title ||= nameOf(r);
+    doc.url ||= r.p['原文链接'] || '';
+    S.old = null;
+    if (!rowOf(id)) return;
+    take(id, doc, [say, note].filter(Boolean).join(''));
+  } catch (e) {
+    show({ fail: '没有取到。' + explain(e) });
+  }
+}
+async function readOld(o) {
+  let t = o.t,
+    note = '';
+  if (o.ref) {
+    const x = await raw('Notion', 'notion-get-file-content', { file: o.ref }),
+      l = x?.content || [],
+      text = l.map(c => c.resource?.text || '').join('') || l.map(c => c.text || '').join('');
+    if (!/[㐀-鿿]/.test(text)) throw { message: `“${o.name}”没有读到内容` };
+    if (o.web) {
+      const v = readAny(text);
+      if (!v.doc.text.trim()) throw { message: `“${o.name}”里没有认出正文` };
+      return v;
+    }
+    t = fromMd(text);
+  }
+  note = [
+    `取来了，${t.size} 字。`,
+    t.pics && `页里的 ${t.pics} 张图没有带过来，在“配图”里补。`,
+    t.cut && `开头 ${t.cut} 段版本说明没有带。`,
+    t.pages && `${t.pages} 处原刊页码没有带。`,
+    o.part && '这一页很长，Notion 没有给全，对一下结尾。',
+  ]
+    .filter(Boolean)
+    .join('');
+  return { doc: { ...blankDoc(), title: t.title || o.title, digest: t.digest, url: t.url, text: t.text }, note };
 }
 
 /* ---------- 台账里的稿子 ---------- */
@@ -1738,6 +1997,63 @@ Object.assign(act, {
     S.week += Number(n);
     drawList();
   },
+  plan() {
+    S.week = planNow() ?? 0;
+    act.tab({ k: 'week' });
+  },
+  // 改草案：换一篇，不排，或者从头再排
+  replan({ i, w }) {
+    const k = iso(monday()),
+      x = planX(k),
+      plan = planAt(S.week),
+      v = plan[i],
+      mine = { pins: plan, no: x.no || [], off: x.off || [] };
+    if (w === 'reset') savePlan(k, null);
+    else if (w === 'off') savePlan(k, { ...mine, pins: plan.filter(q => q !== v), off: [...mine.off, v.k + v.d] });
+    else {
+      // 换过一轮就从头再来
+      let id = nextFor(x, plan, Number(i)),
+        no = [...mine.no, v.k + v.id];
+      if (!id && mine.no.length) {
+        no = [v.k + v.id];
+        id = nextFor({ ...x, no: [] }, plan, Number(i));
+      }
+      if (!id) return toast('这一天没有别的稿子能换了。');
+      savePlan(k, { ...mine, no, pins: plan.map(q => (q === v ? { ...q, id } : q)) });
+    }
+    drawList();
+  },
+  // 草案定下来：一篇一篇写进台账，一次撤销能全撤
+  async settle() {
+    const k = iso(monday()),
+      plan = planAt(S.week),
+      had = plans[k],
+      many = [];
+    if (!plan.length || S.settling) return;
+    S.settling = true;
+    savePlan(k, { shut: 1 });
+    const ok = await Promise.all(
+      plan.map(v => {
+        const r = rowOf(v.id),
+          props = { [PL[v.k].st]: '要发', [PL[v.k].dt]: v.d };
+        many.push({ id: v.id, before: Object.fromEntries(Object.keys(props).map(q => [q, r.p[q] ?? null])) });
+        return write(r, props, '', 'quiet');
+      }),
+    );
+    S.settling = false;
+    const back = () => savePlan(k, had),
+      n = ok.filter(Boolean).length,
+      label = `${n} 篇排好了，写进了台账`;
+    if (n < ok.length) savePlan(k, { ...had, pins: plan.filter((_, i) => !ok[i]) });
+    if (n) {
+      remember({ many: many.filter((_, i) => ok[i]), label, then: back });
+      if (n === ok.length) toast(label + '。到日子会排在“手上”最前面。', undo);
+    }
+    draw();
+  },
+  old({ n }) {
+    takeOld(cur(), Number(n || 0));
+  },
   plat({ k }) {
     pull();
     prefs.plat = k;
@@ -1907,6 +2223,17 @@ document.addEventListener('change', e => {
     r = cur(),
     id = t.id;
   if (t.dataset.fig) return figInput(t);
+  if (t.dataset.move) {
+    const k = iso(monday()),
+      x = planX(k),
+      plan = planAt(S.week);
+    savePlan(k, {
+      pins: plan.map((q, i) => (i === Number(t.dataset.move) ? { ...q, d: t.value } : q)),
+      no: x.no || [],
+      off: [...(x.off || []), plan[t.dataset.move].k + plan[t.dataset.move].d],
+    });
+    return drawList();
+  }
   if (t.dataset.opt) {
     if (t.dataset.opt === 'ai') prefs.ai[prefs.plat] = t.checked;
     else prefs[t.dataset.opt] = t.checked;
