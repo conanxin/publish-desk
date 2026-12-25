@@ -1,0 +1,22 @@
+{
+  "downloads": {},
+  "mcp": {
+    "servers": [
+      {
+        "server": "Notion",
+        "tools": [
+          "notion-query-data-sources",
+          "notion-fetch",
+          "notion-create-pages",
+          "notion-update-page",
+          "notion-create-attachment",
+          "notion-get-file-content",
+          "notion-delete-pages",
+          "notion-restore-pages"
+        ]
+      },
+      { "server": "Firecrawl", "tools": ["firecrawl_scrape"] }
+    ]
+  },
+  "sample": { "images": true, "webSearch": true }
+}

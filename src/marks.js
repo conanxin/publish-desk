@@ -1,0 +1,377 @@
+// 把公众号模板的标记稿转成 Medium / Substack 能识别的基本 HTML。
+// 标记的写法和模板里的 readLine() 一致：一行一段，[标记] 文字，## 小标题，> 引语。
+const NAMES = {
+  正文: 'p',
+  章节: 'head',
+  章号: 'num',
+  重点: 'em',
+  引语: 'quote',
+  译注: 'foot',
+  栏目: 'kicker',
+  信息: 'meta',
+  提问: 'q',
+  注释: 'note',
+  小题: 'sub',
+  分隔: 'part',
+  提问人: 'personq',
+  发言人: 'person',
+  插话: 'aside',
+  时间点: 'jump',
+  结尾: 'prompt',
+  署名: 'source',
+  出处: 'date',
+  下期: 'end',
+  原隔: 'orig',
+  题注: 'credit',
+  英文书名: 'book',
+  书名说明: 'booknote',
+  导题: 'lead',
+  书名: 'workhead',
+  合荐: 'bundle',
+  分册: 'volume',
+  旁引: 'cited',
+  著者: 'writer',
+  荐书人: 'reader',
+  职务: 'job',
+  诗节: 'stanza',
+};
+const VIDEO = /^\[(视频介绍|视频标题|视频|视频说明|视频索引|视频占位|编辑提示)\](?!\()\s*(.*)$/;
+const LINK = 'https?:\\/\\/(?:[^\\s()<>]|\\((?:[^\\s()<>]|\\([^\\s()<>]*\\))*\\))+';
+const RICH = new RegExp('\\*\\*([^*]+)\\*\\*|\\[([^\\]\\n]+)\\]\\((' + LINK + ')\\)', 'gi');
+export const rich = () => new RegExp(RICH.source, 'gi'); // 粗体和链接
+
+export const esc = s =>
+  String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+function readLine(line) {
+  const s = line.trim();
+  if (s.startsWith('## ')) return ['head', s.slice(3).trim()];
+  if (s.startsWith('> ')) return ['quote', s.slice(2).trim()];
+  if (/^\*\*[^*]+\*\*$/.test(s)) return ['em', s.slice(2, -2).trim()];
+  const m = s.match(/^\[([^\]]+)\]\s+(.+)$/) || s.match(/^\[(书名说明|译注|英文书名)\](?!\(https?:\/\/)(\S.*)$/);
+  if (m && Object.hasOwn(NAMES, m[1])) return [NAMES[m[1]], m[2].trim()];
+  return ['p', s];
+}
+
+// 逐行读成段落块，图、图注、视频和编辑提示单独标出来
+export function parse(text) {
+  const blocks = [],
+    sources = new Map(),
+    unknown = [];
+  let figure = null;
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const s = raw.trim();
+    if (!s) {
+      figure = null;
+      continue;
+    }
+    if (/^\[封面图注\](?=\s|$)/.test(s)) {
+      figure = null;
+      continue;
+    }
+    const pic = s.match(/^\[配图\]\s*(\d{1,6})$/);
+    if (pic) {
+      figure = { k: 'figure', id: String(Number(pic[1])).padStart(2, '0'), caps: [] };
+      blocks.push(figure);
+      continue;
+    }
+    const cap = s.match(/^\[图注\](?:\s+(.*))?$/);
+    if (cap) {
+      if (figure && cap[1]) figure.caps.push(cap[1].trim());
+      continue;
+    }
+    const v = s.match(VIDEO);
+    if (v) {
+      if (v[1] === '编辑提示') {
+        const from = v[2].match(/^图源\s*(\d{1,6})\s+(https:\/\/\S+)$/);
+        if (from) sources.set(String(Number(from[1])).padStart(2, '0'), from[2]);
+        continue;
+      }
+      figure = null;
+      if (v[1] === '视频' || v[1] === '视频占位') blocks.push({ k: 'video' });
+      else if (v[2]) blocks.push({ k: { 视频介绍: 'p', 视频标题: 'sub', 视频说明: 'credit', 视频索引: 'jump' }[v[1]], t: v[2] });
+      continue;
+    }
+    figure = null;
+    const [k, t] = readLine(s);
+    if (!t) continue;
+    const odd = k === 'p' && s.match(/^\[([^\]]{1,8})\](?!\()/);
+    if (odd && !Object.hasOwn(NAMES, odd[1])) unknown.push(odd[1]);
+    blocks.push({ k, t });
+  }
+  return { blocks, sources, unknown };
+}
+
+function inline(s) {
+  let out = '',
+    i = 0;
+  for (const m of s.matchAll(RICH)) {
+    out += esc(s.slice(i, m.index));
+    out += m[1] ? `<strong>${esc(m[1])}</strong>` : `<a href="${esc(m[3])}">${esc(m[2])}</a>`;
+    i = m.index + m[0].length;
+  }
+  return out + esc(s.slice(i));
+}
+export const bare = s => s.replace(RICH, (_, b, t) => b || t);
+const strong = s => `<strong>${inline(s.replace(/\*\*([^*]+)\*\*/g, '$1'))}</strong>`;
+
+// doc: {title, digest, url, text, art: Map(id -> {src, alt})}
+// opt: {heads, notes, captions, pictures, ai, aiText, origin}
+export function convert(doc, opt = {}) {
+  const o = { heads: true, notes: true, captions: true, pictures: true, ai: false, aiText: '', origin: true, ...opt };
+  const { blocks, sources, unknown } = parse(doc.text);
+  const html = [],
+    text = [],
+    captions = [],
+    manual = [];
+  let videos = 0;
+  const put = (h, t) => {
+    html.push(h);
+    if (t) text.push(t);
+  };
+  if (o.ai && o.aiText.trim()) put(`<p><em>${inline(o.aiText.trim())}</em></p>`, bare(o.aiText.trim()));
+
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i],
+      next = blocks[i + 1];
+    if (b.k === 'figure') {
+      if (!o.pictures) continue;
+      const pic = doc.art?.get?.(b.id),
+        url = sources.get(b.id) || (/^https:\/\//.test(pic?.src || '') ? pic.src : '');
+      const cap = b.caps.join('　');
+      if (cap) captions.push({ id: b.id, text: bare(cap) });
+      if (url) html.push(`<figure><img src="${esc(url)}" alt="${esc(pic?.alt || '')}"></figure>`);
+      else {
+        manual.push(b.id);
+        put(`<p data-slot="${esc(b.id)}">［在这里上传配图 ${esc(b.id)}］</p>`, `［在这里上传配图 ${b.id}］`);
+      }
+      if (cap && o.captions) put(`<p><em>${inline(cap)}</em></p>`, bare(cap));
+      continue;
+    }
+    if (b.k === 'video') {
+      videos++;
+      put('<p data-slot="video">［在这里插入视频］</p>', '［在这里插入视频］');
+      continue;
+    }
+    if (!o.heads && ['head', 'num', 'credit'].includes(b.k)) continue;
+    if (o.heads && b.k === 'orig') continue;
+    if (!o.notes && b.k === 'foot') continue;
+    let t = b.t;
+    // 章号并进小标题，问答的人名并进第一段
+    if (b.k === 'num' && next?.k === 'head') {
+      put(`<h2>${inline(t + '　' + next.t)}</h2>`, bare(t + '　' + next.t));
+      i++;
+      continue;
+    }
+    if ((b.k === 'personq' || b.k === 'person') && next && ['p', 'q'].includes(next.k)) {
+      const who = `${t}：`;
+      put(next.k === 'q' ? `<p>${strong(who + next.t)}</p>` : `<p>${strong(who)}${inline(next.t)}</p>`, bare(who + next.t));
+      i++;
+      continue;
+    }
+    if (b.k === 'stanza') {
+      const l = t.split(' / ');
+      put(`<p>${l.map(esc).join('<br>')}</p>`, l.join('\n'));
+      continue;
+    }
+    if (b.k === 'part') {
+      put(`<hr><h2>${inline(t)}</h2>`, bare(t));
+      continue;
+    }
+    if (b.k === 'source') {
+      put(`<hr><p>${inline(t)}</p>`, bare(t));
+      continue;
+    }
+    if (b.k === 'head') {
+      put(`<h2>${inline(t)}</h2>`, bare(t));
+      continue;
+    }
+    if (['sub', 'workhead', 'bundle'].includes(b.k)) {
+      put(`<h4>${inline(t)}</h4>`, bare(t));
+      continue;
+    }
+    if (b.k === 'quote') {
+      put(`<blockquote>${inline(t)}</blockquote>`, bare(t));
+      continue;
+    }
+    if (['em', 'q', 'personq', 'person', 'reader', 'volume', 'prompt', 'num'].includes(b.k)) {
+      put(`<p>${strong(t)}</p>`, bare(t));
+      continue;
+    }
+    if (['foot', 'note', 'aside', 'kicker', 'meta', 'credit', 'book', 'booknote', 'job', 'orig'].includes(b.k)) {
+      put(`<p><em>${inline(t)}</em></p>`, bare(t));
+      continue;
+    }
+    put(`<p>${inline(t)}</p>`, bare(t));
+  }
+  const url = /^https?:\/\//.test(doc.url || '') ? doc.url.trim() : '';
+  if (o.origin && url && !doc.text.includes(url)) put(`<hr><p>原文链接：<a href="${esc(url)}">${esc(url)}</a></p>`, '原文链接：' + url);
+  const title = (doc.title || '').trim(),
+    digest = (doc.digest || '').trim();
+  const top = (title ? `<h1>${esc(title)}</h1>` : '') + (digest ? `<h4>${esc(digest)}</h4>` : '');
+  return {
+    body: html.join('\n'),
+    bodyText: text.join('\n\n'),
+    full: top + '\n' + html.join('\n'),
+    fullText: [title, digest, ...text].filter(Boolean).join('\n\n'),
+    titleHTML: `<h1>${esc(title)}</h1>`,
+    digestHTML: `<h4>${esc(digest)}</h4>`,
+    captions,
+    manual,
+    videos,
+    unknown: [...new Set(unknown)],
+    figures: blocks.filter(b => b.k === 'figure').length,
+    count: text.join('').replace(/\s/g, '').length,
+  };
+}
+
+// 台账页面里存的样子：标题、摘要、原文各一行，--- 以下是正文
+export function pack(doc) {
+  const one = s =>
+    String(s || '')
+      .replace(/\s*\n\s*/g, ' ')
+      .trim();
+  return `标题：${one(doc.title)}\n摘要：${one(doc.digest)}\n原文：${one(doc.url)}\n---\n${String(doc.text || '')
+    .replace(/\r/g, '')
+    .trimEnd()}`;
+}
+export function unpack(s) {
+  const doc = { title: '', digest: '', url: '', text: '' },
+    lines = String(s || '')
+      .replace(/\r/g, '')
+      .split('\n');
+  let i = 0;
+  while (i < lines.length && !lines[i].trim()) i++;
+  for (; i < lines.length; i++) {
+    const m = lines[i].match(/^\s*(标题|摘要|原文链接|原文)\s*[：:]\s*(.*)$/);
+    if (!m) break;
+    doc[m[1] === '标题' ? 'title' : m[1] === '摘要' ? 'digest' : 'url'] = m[2].trim();
+  }
+  if (/^\s*-{3,}\s*$/.test(lines[i] || '')) i++;
+  doc.text = lines.slice(i).join('\n').trimEnd();
+  return doc;
+}
+
+// 页面里有两个代码块：排版稿，和以“对读稿”开头的对读稿。整页怎么拼见 page.js
+const FENCES = /(^|\n)(`{3,})[^\n`]*\n([\s\S]*?)\n\2(?=\n|$)/g;
+// 太长的稿子分几块存，后面的块第一行写“对读稿 续 2”，读的时候接回来
+const MORE = /^(对读稿|排版稿) 续 \d+\n/;
+const find = (content, pair) => {
+  const all = [...String(content || '').matchAll(FENCES)].map(m => m[3]),
+    l = all.filter(t => !MORE.test(t) && /^对读稿/.test(t) === pair),
+    head = pair ? l[0] : (l.find(t => /^\s*标题\s*[：:]/.test(t)) ?? l[0]); // 你自己贴的代码块不当成排版稿
+  return head == null
+    ? null
+    : [head, ...all.filter(t => t.match(MORE)?.[1] === (pair ? '对读稿' : '排版稿')).map(t => t.replace(MORE, ''))].join('\n');
+};
+// 正文里要是有三个以上连着的反引号，Notion 会把代码块认乱。存进去之前换成全角的，读出来再换回来
+const swap = (s, from, to) => s.replace(new RegExp(from + '{3,}', 'g'), m => to.repeat(m.length));
+const back = t => (t == null ? null : swap(t, '｀', '`'));
+export const takeBlock = content => back(find(content, false));
+export const takePair = content => back(find(content, true));
+// 译稿直接写在页面里、没放进代码块时，把 Notion 的写法还原成标记稿
+export function fromPage(content) {
+  const lines = String(content || '')
+    .replace(FENCES, '\n')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l && !/^<[^>]+>$/.test(l))
+    .map(l => {
+      let s = l
+        .replace(/<\/?b>/g, '**')
+        .replace(/<br\s*\/?>/g, ' ')
+        .replace(/<mention[^>]*>([^<]*)<\/mention>/g, '$1')
+        .replace(/<\/?(i|u|s|span|p|date|quote|callout)\b[^>]*>/g, '');
+      s = s.replace(/^#{1,4}\s+/, '## ').replace(/^!\[([^\]]*)\]\([^)]*\)$/, '');
+      return s
+        .replace(/\\([\\`*_{}[\]()#+\-.!~|<>$^])/g, '$1')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .trim();
+    })
+    .filter(Boolean);
+  return lines.join('').length >= 200 ? lines.join('\n') : null;
+}
+// 一块不超过四万五千字节，再长 Notion 不一定收
+const LIMIT = 45000;
+export function fence(body, name = '排版稿') {
+  const f = '`'.repeat(3),
+    size = s => new TextEncoder().encode(s).length + 1,
+    out = [[]];
+  let n = 0;
+  for (const l of swap(String(body), '`', '｀').split('\n')) {
+    const k = size(l);
+    if (n && n + k > LIMIT) {
+      out.push([`${name} 续 ${out.length + 1}`]);
+      n = 0;
+    }
+    out[out.length - 1].push(l);
+    n += k;
+  }
+  return out.map(l => `${f}plain text\n${l.join('\n')}\n${f}`).join('\n\n');
+}
+// 贴进来的是整篇文章，还是几个链接或一个名字
+export function isArticle(text) {
+  const lines = String(text || '')
+      .split('\n')
+      .map(l => l.trim())
+      .filter(l => l && !/^\S*https?:\/\/\S+$/.test(l)),
+    size = l => l.length + (l.match(/[㐀-鿿]/g) || []).length;
+  return lines.some(l => size(l.replace(/https?:\/\/\S+/g, '')) > 150) || lines.reduce((n, l) => n + size(l), 0) > 700;
+}
+
+// 收链接时用：认出名字和网址，去掉跟踪参数，同一篇不收两次
+export function cleanURL(u) {
+  try {
+    const x = new URL(u);
+    x.hash = '';
+    for (const k of [...x.searchParams.keys()])
+      if (/^(utm_|fbclid|gclid|mc_|ref$|ref_|source$|share|spm|scene|srcid|sharer)/i.test(k)) x.searchParams.delete(k);
+    return x.href;
+  } catch {
+    return '';
+  }
+}
+export const sameURL = u =>
+  cleanURL(u)
+    .replace(/^https?:\/\/(www\.|m\.)?/i, '')
+    .replace(/\/$/, '')
+    .toLowerCase();
+// 只有一行、又没有链接时，当作稿件名字。PDF 和截图来的稿子常常没有链接
+export function readLinks(text) {
+  const lines = String(text || '')
+    .split(/\n+/)
+    .map(l => l.trim())
+    .filter(Boolean);
+  if (lines.length === 1 && !/https?:\/\//.test(lines[0]))
+    return lines[0].length >= 2 && lines[0].length <= 60 ? [{ url: '', name: lines[0] }] : [];
+  return lines.flatMap(line => {
+    const m = line.match(/https?:\/\/[^\s，。；、）》”]+/);
+    if (!m) return [];
+    const url = cleanURL(m[0]);
+    if (!url) return [];
+    const said = (line.slice(0, m.index) + line.slice(m.index + m[0].length)).replace(/[\s|｜·:：—-]+$/, '').trim();
+    return [{ url, name: said || nameOf(url) }];
+  });
+}
+function nameOf(url) {
+  const x = new URL(url),
+    parts = x.pathname
+      .split('/')
+      .filter(Boolean)
+      .map(p => {
+        try {
+          return decodeURIComponent(p);
+        } catch {
+          return p;
+        }
+      });
+  const slug = parts.reverse().find(p => /[a-z㐀-鿿]{3}.*[-_ ].*[a-z㐀-鿿]{2}/i.test(p)) || '';
+  const words = slug
+    .replace(/\.(html?|php|aspx?)$/i, '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b[0-9a-f]{8,}\b/gi, '')
+    .trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : x.hostname.replace(/^www\./, '') + ' 的文章';
+}

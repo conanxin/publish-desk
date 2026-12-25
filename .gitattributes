@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+src/pdf.min.mjs linguist-vendored
+src/pdf.worker.min.mjs linguist-vendored
+src/wechat-template.html linguist-detectable=false
