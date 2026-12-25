@@ -327,9 +327,11 @@ export function readList(text, today, source) {
 /* ---------- 对上台账 ---------- */
 // 台账里的名字是简称，发表时的题目常常另起，先比网址，再比名字，剩下的请 Claude 配
 export const key = s =>
-  nfkc(s)
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]/gu, '');
+  (
+    nfkc(s)
+      .toLowerCase()
+      .match(/[\p{L}\p{N}]+/gu) || []
+  ).join('');
 const GENERIC =
   /访谈|专访|对谈|书评|影评|博文|演讲|讲座|三讲|文章|随笔|评论|全译|译文|书单|两封信|两篇|\d{4}\s*年?|[A-Z]\d{2,4}|本书|组电影|部电视|质疑/g;
 // 同一个名字、同一个标题要比很多回，算过的留着
