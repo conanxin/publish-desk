@@ -7,16 +7,18 @@ import {
   fromPage,
   filesIn,
   textsIn,
+  topOf,
   linksIn,
   fromMd,
   readLinks,
   isArticle,
   sameURL,
+  unnest,
   cleanURL,
   esc,
 } from './marks.js';
 import { compose, isNew, isOurs, layoutOf, srcText, viewText, zhText } from './page.js';
-import { live, sameText } from './translate.js';
+import { digestPrompt, live, readDigest, sameText } from './translate.js';
 import * as P from './pics.js';
 import { draft as draftOf, fitOf, openDays, other as nextFor, readFits } from './plan.js';
 import { setup as setupReaders } from './readers.js';
@@ -173,10 +175,21 @@ const needs = r => r.p['还差什么'] || [];
 function put(el, html) {
   if (el._html === html) return;
   const a = document.activeElement,
-    id = a && el.contains(a) ? a.id : '';
+    id = a && el.contains(a) ? a.id : '',
+    half = id && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.value !== a.defaultValue ? [a.value, a.selectionStart, a.selectionEnd] : null;
   el._html = html;
   el.innerHTML = html;
-  if (id) $(id)?.focus();
+  const b = id && $(id);
+  if (!b) return;
+  b.focus();
+  if (!half) return;
+  // 正在写的那一格，写到一半的字和光标都留着
+  b.value = half[0];
+  try {
+    b.setSelectionRange(half[1], half[2]);
+  } catch {
+    /* 日期这类格子没有光标 */
+  }
 }
 let toastTimer;
 function toast(text, todo) {
@@ -758,8 +771,9 @@ function savePlan(w, v) {
   store.set('plans', plans);
 }
 const planLine = () => {
-  const n = planNow();
-  return n == null
+  const n = planNow(),
+    early = n && [1, 2, 3, 4].includes(new Date().getDay()) && S.rows.some(r => planOn(r).length); // 这一周的还没发完，下一周的到星期五再说
+  return n == null || early
     ? ''
     : `<button type="button" class="fold" data-act="plan">${n ? '下周' : '这一周'}的草案 ${planAt(n).length} 篇，等你看　去看看</button>`;
 };
@@ -777,11 +791,18 @@ async function oldPage(r, id = hex(r.p['译稿页']), deep = true) {
       .split('｜')
       .filter(t => !/全译|深读|精读|细读|解读|复盘|排版|发布稿|核查|查证|中译/.test(t))
       .join('｜'),
-    o = { title, part: !!(x?.truncated || x?.metadata?.truncated), files: filesIn(body), texts: textsIn(body, name) };
+    top = topOf(body),
+    o = {
+      title,
+      top,
+      part: !!(x?.truncated || x?.metadata?.truncated),
+      files: filesIn(body),
+      texts: textsIn(body, name),
+    };
   if (deep && !o.files.length && !o.texts.length)
     for (const l of linksIn(x?.text).filter(v => v.id !== id)) {
       const n = await oldPage(r, l.id, false).catch(() => null);
-      if (n?.files.length || n?.texts.length) return { ...n, title: title || n.title };
+      if (n?.files.length || n?.texts.length) return { ...n, title: title || n.title, top: top.title || top.digest ? top : n.top };
     }
   return o;
 }
@@ -843,6 +864,12 @@ function weekHTML() {
     nums.block()
   );
 }
+// 到日子、还没发的。今天的先来，再是过了日子的
+const dueOn = r => planOn(r).filter(p => (dateOf(r, p.k) || '9') <= today());
+const dueNow = () =>
+  S.rows
+    .filter(r => !stored(r) && dueOn(r).length)
+    .sort((a, b) => (planDay(b) === today()) - (planDay(a) === today()) || (planDay(a) < planDay(b) ? -1 : 1))[0];
 const whenText = d => (d === today() ? '今天要发' : d < today() ? `原定 ${dayText(d)}，还没发` : `${dayText(d)}要发`);
 const planDay = r =>
   planOn(r)
@@ -1029,7 +1056,10 @@ function drawSheet() {
     }).join(''),
   );
   const key = k => `${id}:${p.k}:${k}`,
-    main = p.k === 'md' ? p.parts.filter(x => x[0] === 'full') : p.parts,
+    main = [
+      ...(p.k === 'md' ? p.parts.filter(x => x[0] === 'full') : p.parts),
+      ...(p.k !== 'gz' && doc?.cover?.src ? [['cover', '封面']] : []),
+    ],
     rest = p.k === 'md' ? p.parts.filter(x => x[0] !== 'full') : [];
   const next = main.find(
       ([k]) => k !== 'cover' && !S.copied.has(key(k)) && (k === 'full' || doc?.[k === 'body' ? 'text' : k]?.trim()),
@@ -1038,6 +1068,14 @@ function drawSheet() {
   const pics = doc ? (doc.text.match(/^\[配图\]/gm) || []).length : 0,
     gap = pics ? P.figures(doc.text).filter(f => P.isGone(work.keyOf(id, f)) && !/^data:/.test(doc.art.get(f.no)?.src || '')).length : 0,
     dig = doc?.digest.trim().length || 0;
+  const lack =
+    !doc || dig
+      ? ''
+      : S.digging.has(id)
+        ? `<small>正在拟${p.k === 'gz' ? '摘要' : '副标题'}</small>`
+        : work.ready()
+          ? `<button type="button" class="quiet" data-act="digest">请 Claude 拟一段${p.k === 'gz' ? '摘要' : '副标题'}</button>`
+          : '';
   const cell = k =>
     k === 'title'
       ? `<textarea id="t-title" rows="1" aria-label="标题">${esc(doc.title)}</textarea>${work.titlesOf(id, doc.title).length ? '<button type="button" class="quiet" data-act="alts">换一个</button>' : ''}${
@@ -1049,19 +1087,19 @@ function drawSheet() {
             : ''
         }`
       : k === 'digest'
-        ? `<textarea id="t-digest" rows="2" aria-label="摘要">${esc(doc.digest)}</textarea><small${p.k === 'gz' && dig > 120 ? ' class="bad"' : ''}>${dig}${p.k === 'gz' ? '/120' : ''} 字</small>`
+        ? `<textarea id="t-digest" rows="2" aria-label="摘要">${esc(doc.digest)}</textarea>${lack || `<small${p.k === 'gz' && dig > 120 ? ' class="bad"' : ''}>${dig}${p.k === 'gz' ? '/120' : ''} 字</small>`}`
         : k === 'url'
           ? web(doc.url)
             ? `<span>${esc(doc.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 70))}${doc.url.length > 84 ? '…' : ''}</span>`
             : '<small>没有链接，这一项空着</small>'
-          : `<span>${sizeOf(doc.text).toLocaleString()} 字${pics ? `，${pics} 张配图` : ''}${gap ? `，其中 ${gap} 张还空着` : ''}${k === 'full' ? '，带标题和副标题' : ''}</span>`;
-  const cover = p.k === 'gz' && doc ? coverOf(doc) : '';
+          : `<span>${sizeOf(doc.text).toLocaleString()} 字${pics ? `，${pics} 张配图` : ''}${gap ? `，其中 ${gap} 张还空着` : ''}${k === 'full' ? (dig ? '，带标题和副标题' : '，带标题，还没有副标题') : ''}</span>${k === 'full' ? (dig ? `<small class="dg">${esc(doc.digest)}</small>` : lack) : ''}`;
+  const cover = !doc ? '' : p.k === 'gz' ? coverOf(doc) : doc.cover?.src || '';
   const line = ([k, n]) =>
     k === 'cover'
-      ? `<li><b>${n}</b><div>${cover ? `<img class="th" data-cover="${cover.length}" alt=""><small>${doc.cover ? '你选的封面' : '用第一张配图'}，上传后在后台裁</small>` : '<small>没有配图，封面要自己找一张</small>'}</div><button type="button" data-act="figsave" data-no="cover"${cover ? '' : ' disabled'}>存到电脑</button></li>`
+      ? `<li><b>${n}</b><div>${cover ? `<img class="th" data-cover="${cover.length}" alt=""><small>${doc.cover ? '你选的封面' : '用第一张配图'}，${{ gz: '上传后在后台裁', md: '粘贴带不过去，存下来传到副标题下面' }[p.k] || '粘贴带不过去，存下来再上传'}</small>` : '<small>没有配图，封面要自己找一张</small>'}</div><button type="button" data-act="figsave" data-no="cover"${cover ? '' : ' disabled'}>存到电脑</button></li>`
       : `<li><b>${n}</b><div>${cell(k)}</div><button type="button" data-act="copy" data-k="${k}" class="${S.copied.has(key(k)) ? 'ok' : next === k && !done ? 'go' : ''}"${(k === 'url' ? web(doc.url) : k === 'title' || k === 'digest' ? doc[k].trim() : doc.text.trim()) ? '' : ' disabled'}>${S.copied.has(key(k)) ? '复制过了' : '复制'}</button></li>`;
   const list = doc
-    ? `<ol class="copy">${main.map(line).join('')}</ol>${rest.length ? `<details class="other"><summary>分开复制标题、副标题和正文</summary><ol class="copy">${rest.map(line).join('')}</ol></details>` : ''}`
+    ? `<ol class="copy">${main.map(line).join('')}</ol>${rest.length ? `<details class="other"${S.parts === id ? ' open' : ''}><summary>改标题和副标题，或者分开复制</summary><ol class="copy">${rest.map(line).join('')}</ol></details>` : ''}`
     : '';
   const s = r ? stOf(r, p.k) : '',
     d = r ? dateOf(r, p.k) : '',
@@ -1428,6 +1466,7 @@ function setText(id, text) {
   reset(id);
 }
 function take(id, doc, note) {
+  doc.text = doc.text.split('\n').map(unnest).join('\n');
   S.docs.set(id, Object.assign(doc, { dirty: true }));
   draftOut(id);
   S.stage.set(id, 'lay');
@@ -1759,7 +1798,7 @@ async function takeOld(r, n) {
         text = [
           ...o.texts.map(t => ({ name: `${t.name}，${(t.size / 1e4).toFixed(1)} 万字`, t })),
           ...o.files.filter(f => !f.web).map(f => ({ name: niceName(f.name), ref: f.ref })),
-        ].map(v => ({ ...v, title: o.title, part: o.part }));
+        ].map(v => ({ ...v, title: o.title, top: o.top, part: o.part }));
       S.texts.set(id, whereOf(o));
       store.set('texts', Object.fromEntries(S.texts));
       [list, rest] = html.length ? [html, text] : [text, []];
@@ -1781,9 +1820,51 @@ async function takeOld(r, n) {
     S.old = null;
     if (!rowOf(id)) return;
     take(id, doc, [say, note].filter(Boolean).join(''));
+    draftDigest(id);
   } catch (e) {
     show({ fail: '没有取到。' + explain(e) });
   }
+}
+// 今天要发的，译稿还在译稿页里，打开就替你取过来，不等人点
+S.took = new Set();
+function takeDue(r) {
+  if (!mcp || !r || S.took.has(r.id) || S.docs.has(r.id) || stored(r) || !dueOn(r).length || ['here', 'none'].includes(bodyAt(r))) return;
+  S.took.add(r.id);
+  takeOld(r);
+}
+// 没有摘要的，请 Claude 拟一段。自己先写了就不动
+S.digging = new Set();
+async function draftDigest(id, asked) {
+  const doc = S.docs.get(id);
+  if (!doc?.text.trim() || doc.digest.trim() || S.digging.has(id)) return;
+  let say = '';
+  S.digging.add(id);
+  if (docId() === id) drawSheet();
+  try {
+    await S.up;
+    const r = await work.ask(digestPrompt(doc, await work.rules()), { cache: false }),
+      t = readDigest(r?.text),
+      now = S.docs.get(id),
+      e = document.activeElement;
+    if (!t) throw { code: 'empty_completion' };
+    if (!now || now.digest.trim() || (e?.id === 't-digest' && e.value.trim())) return;
+    const odd = (t.match(/\d(?:[\d,.]*\d)?/g) || []).filter(n => !now.text.includes(n));
+    if (docId() === id) setField('digest', t);
+    else {
+      Object.assign(now, { digest: t, dirty: true });
+      recopy(id, 'digest', 'full');
+      draftOut(id);
+    }
+    say = odd.length
+      ? `摘要是 Claude 拟的，里面的 ${odd.join('、')} 正文里没有，改一下再用。`
+      : '摘要是 Claude 照正文拟的，看一眼，不合适就改。';
+  } catch (e) {
+    if (asked) say = '摘要没有拟出来。' + work.why(e);
+  } finally {
+    S.digging.delete(id);
+    if (docId() === id) drawSheet();
+  }
+  if (say && docId() === id) toast(say);
 }
 async function readOld(o) {
   let t = o.t,
@@ -1809,7 +1890,14 @@ async function readOld(o) {
   ]
     .filter(Boolean)
     .join('');
-  return { doc: { ...blankDoc(), title: t.title || o.title, digest: t.digest, url: t.url, text: t.text }, note };
+  // 页里写明了发布用的标题，就用那一个
+  const doc = {
+    title: o.top?.title || t.title || o.title,
+    digest: t.digest || o.top?.digest || '',
+    url: t.url || o.top?.url || '',
+    text: t.text,
+  };
+  return { doc: { ...blankDoc(), ...doc }, note };
 }
 
 /* ---------- 台账里的稿子 ---------- */
@@ -1955,6 +2043,7 @@ function open(id) {
     else work.mend(id);
   }
   drawDraft();
+  takeDue(row);
 }
 function reset(id, wait) {
   if (frameFor === id) frameFor = null;
@@ -2057,7 +2146,10 @@ async function copyPart(k) {
 /* ---------- 每个按钮做什么 ---------- */
 Object.assign(act, {
   pick({ id, k }) {
+    const wait = planOn(rowOf(id)).sort((p, q) => ((dateOf(rowOf(id), p.k) || '9') < (dateOf(rowOf(id), q.k) || '9') ? -1 : 1));
+    // 没有指定平台，就到排好要发的那个平台
     if (k) prefs.plat = k;
+    else if (wait.length && !wait.some(p => p.k === prefs.plat)) prefs.plat = wait[0].k;
     goto(id);
     if (matchMedia('(max-width:1020px)').matches) $('slip').scrollIntoView();
   },
@@ -2132,6 +2224,9 @@ Object.assign(act, {
   },
   old({ n }) {
     takeOld(cur(), Number(n || 0));
+  },
+  digest() {
+    draftDigest(docId(), true);
   },
   plat({ k }) {
     pull();
@@ -2557,7 +2652,10 @@ $('links').addEventListener('paste', e => {
   pasted(e, true);
 });
 document.addEventListener('paste', e => {
-  if (!e.target.closest?.('input,textarea,[contenteditable]')) pasted(e, false);
+  const t = e.target;
+  if (!t.closest?.('input,textarea,[contenteditable]')) return pasted(e, false);
+  // 贴上发好的文章链接就记下来，不用再按回车
+  if (/^l-/.test(t.id || '')) setTimeout(() => web(t.value.trim()) && t.blur());
 });
 $('add').addEventListener('submit', e => {
   e.preventDefault();
@@ -2641,6 +2739,7 @@ async function save(filename, data) {
 document.addEventListener(
   'toggle',
   e => {
+    if (e.target.matches?.('.other')) S.parts = e.target.open ? docId() : '';
     if (e.target.parentElement?.id === 'figs' && e.isTrusted) {
       prefs.figs = e.target.open;
       keep();
@@ -2676,7 +2775,7 @@ async function boot() {
     mcp = null;
   }
   S.linking = false;
-  work.boot();
+  S.up = work.boot();
   if (!mcp) {
     S.loading = false;
     draw();
@@ -2685,7 +2784,12 @@ async function boot() {
     return;
   }
   await load();
-  if (prefs.sel && rowOf(prefs.sel)) {
+  const r = $('links').value.trim() ? null : dueNow();
+  if (r && prefs.met !== today()) {
+    // 每天头一回打开，要发的那篇已经摆好。之后停在你上次看的那篇
+    Object.assign(prefs, { met: today(), tab: 'hand' });
+    act.pick({ id: r.id });
+  } else if (prefs.sel && rowOf(prefs.sel)) {
     document.body.classList.toggle('open', !!S.reopen);
     open(prefs.sel);
   } else {

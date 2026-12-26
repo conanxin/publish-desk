@@ -1971,6 +1971,10 @@ export function setup(x) {
     ready: () => !!claude,
     ask,
     why,
+    rules: async () => {
+      await useRules();
+      return rules;
+    },
     eyes: () => (claude && lim?.images ? lim.images.maxCount || 1 : 0), // 一次能看几张图
     missOf: id => miss.get(id) || '',
     tier: () =>

@@ -102,17 +102,31 @@ export function parse(text) {
   return { blocks, sources, unknown };
 }
 
+const LINKED = '\\[([^\\]\\n]+)\\]\\((' + LINK + ')\\)',
+  THICK = /^\*\*[^*]+\*\*$/;
+// 粗体和链接套在一起的，拆成一层。整行都粗，粗体放在外面；夹在句子里的，链接那几个字不加粗
+export function unnest(line) {
+  const one = line.match(new RegExp('^' + LINKED + '$', 'i'));
+  if (one && THICK.test(one[1])) return `**[${one[1].slice(2, -2)}](${one[2]})**`;
+  const s = line.replace(new RegExp(LINKED, 'gi'), (_, t, u) => `[${t.replace(/\*\*/g, '')}](${u})`);
+  if (THICK.test(s)) return s;
+  return s.replace(/\*\*([^*]+)\*\*/g, (m, t) => {
+    const l = t.split(new RegExp('(\\[[^\\]\\n]+\\]\\(' + LINK + '\\))', 'gi'));
+    return l.length < 2 ? m : l.map((v, i) => (i % 2 || !v.trim() ? v : `**${v}**`)).join('');
+  });
+}
 function inline(s) {
   let out = '',
     i = 0;
-  for (const m of s.matchAll(RICH)) {
-    out += esc(s.slice(i, m.index));
-    out += m[1] ? `<strong>${esc(m[1])}</strong>` : `<a href="${esc(m[3])}">${esc(m[2])}</a>`;
+  const t = unnest(s);
+  for (const m of t.matchAll(RICH)) {
+    out += esc(t.slice(i, m.index));
+    out += m[1] ? `<strong>${inline(m[1])}</strong>` : `<a href="${esc(m[3])}">${esc(m[2])}</a>`;
     i = m.index + m[0].length;
   }
-  return out + esc(s.slice(i));
+  return out + esc(t.slice(i));
 }
-export const bare = s => s.replace(RICH, (_, b, t) => b || t);
+export const bare = s => unnest(s).replace(RICH, (_, b, t) => (b ? bare(b) : t));
 const strong = s => `<strong>${inline(s.replace(/\*\*([^*]+)\*\*/g, '$1'))}</strong>`;
 
 // doc: {title, digest, url, text, art: Map(id -> {src, alt})}
@@ -404,20 +418,28 @@ function outline(L) {
   });
   return heads;
 }
+const plainLines = content =>
+  String(content || '')
+    .replace(FENCES, '\n')
+    .split('\n')
+    .map(l => l.trim());
+// 页里单独交代的发布标题、摘要和原文链接
+export function topOf(content) {
+  const L = plainLines(content),
+    line = re => clean(L.find(l => re.test(clean(l))) || '').match(re)?.[1] || '',
+    URL_ = '(https?:\\/\\/(?!chatgpt\\.com)[^)\\s]+)';
+  return {
+    title: line(/^\*\*(?:公众号|推送)?标题\*\*[\s　：:]*(.+)$/),
+    digest: line(/^\*\*(?:公众号|推送)?摘要\*\*[\s　：:]*(.+)$/),
+    url:
+      String(content || '').match(new RegExp('\\[[^\\]\\n]*(?:英文原|原刊|原文|英文文字稿)[^\\]\\n]*\\]\\(' + URL_ + '\\)'))?.[1] ||
+      line(new RegExp('^\\*\\*原文(?:链接)?\\*\\*[\\s　：:]*\\[[^\\]]*\\]\\(' + URL_ + '\\)')),
+  };
+}
 // 译文直接写在页面里时，把写着“全译”“译文”的每一节取出来，长的在前
 export function textsIn(content, name = '') {
-  const L = String(content || '')
-      .replace(FENCES, '\n')
-      .split('\n')
-      .map(l => l.trim()),
-    line = re => clean(L.find(l => re.test(clean(l))) || '').match(re)?.[1] || '',
-    top = {
-      title: line(/^\*\*(?:公众号|推送)?标题\*\*[\s　：:]*(.+)$/),
-      digest: line(/^\*\*(?:公众号|推送)?摘要\*\*[\s　：:]*(.+)$/),
-      url:
-        String(content || '').match(/\[[^\]\n]*(?:英文原|原刊|原文|英文文字稿)[^\]\n]*\]\((https?:\/\/(?!chatgpt\.com)[^)\s]+)\)/)?.[1] ||
-        '',
-    };
+  const L = plainLines(content),
+    top = topOf(content);
   const all = outline(L)
     .filter(h => ZH.test(h.t) && !ABOUT.test(h.t))
     .map(h => ({ ...h, size: han(L.slice(h.i, h.j).join('')) }))
@@ -459,6 +481,7 @@ function section(L, { i, j }) {
     if (/^<[^>]+>$/.test(l) || /^<image\b|^!\[|^-{3,}$/.test(l)) continue;
     const s = clean(l)
       .replace(new RegExp('^' + CLOCK + '[\\s　]*'), '')
+      .replace(/\[返回(?=[^\]\n]+\]\()/g, '[') // “返回英文文字稿”是给那一页用的，发出去只写“英文文字稿”
       .trim();
     if (!s) continue;
     // 开头交代底本、查过哪些版本的几段，是写给自己看的
