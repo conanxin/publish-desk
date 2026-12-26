@@ -763,7 +763,7 @@ ${doc.text
 }
 export function readDigest(text) {
   const l = String(text || '')
-    .replace(/```\w*/g, '')
+    .replace(/`{3}\w*/g, '')
     .split('\n')
     .map(v => v.trim().replace(/^(摘要|副标题)[\s　：:]*/, ''))
     .filter(Boolean);
