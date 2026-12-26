@@ -19,20 +19,36 @@ const inline = s => {
     i = 0;
   const t = String(s ?? '');
   for (const m of t.matchAll(rich())) {
-    out += safe(t.slice(i, m.index)) + (m[1] ? `<b>${safe(m[1])}</b>` : `[${safe(m[2])}](${href(m[3])})`);
+    out += safe(t.slice(i, m.index)) + (m[1] ? `<b>${links(m[1])}</b>` : `[${safe(m[2])}](${href(m[3])})`);
     i = m.index + m[0].length;
   }
   return start(out + safe(t.slice(i)));
 };
+// 粗体里套着的链接
+const links = s => {
+  let out = '',
+    i = 0;
+  for (const m of s.matchAll(rich())) {
+    if (!m[2]) continue;
+    out += safe(s.slice(i, m.index)) + `[${safe(m[2])}](${href(m[3])})`;
+    i = m.index + m[0].length;
+  }
+  return out + safe(s.slice(i));
+};
 const gray = t => `<p color="gray">${t}</p>`;
-const strong = t => `<b>${safe(bare(t))}</b>`; // 用 <b>，星号挨着中文引号或书名号时 Notion 不认
+const strong = t => `<b>${links(String(t ?? '').replace(/\*\*/g, ''))}</b>`; // 用 <b>，星号挨着中文引号或书名号时 Notion 不认
 
 const where = n => String(n).replace(/-/g, ' 到 ');
 const said = s =>
   inline(
     String(s || '')
       .replace(/(\d)］\s*［(?=\d)/g, '$1、') // 连着几个段号并成一处
-      .replace(/［(\d+(?:[、-]\d+)*)］/g, (_, n) => `（第 ${where(n)} 段）`),
+      .replace(/［(\d+(?:[、-]\d+)*)］/g, (m, n, i, all) => {
+        const open = (all.slice(0, i).match(/[（(]/g) || []).length > (all.slice(0, i).match(/[）)]/g) || []).length;
+        return open
+          ? `第 ${where(n)} 段${/^[）)，。；、：,;:]|^$/.test(all.slice(i + m.length, i + m.length + 1)) ? '' : '，'}`
+          : `（第 ${where(n)} 段）`;
+      }), // 已经在括号里的，不再套一层
   );
 export function viewText(p, size) {
   const v = p.view;
@@ -120,7 +136,7 @@ export function zhText(doc, refs = new Map()) {
     else if (b.k === 'quote') put('> ' + inline(t));
     else if (b.k === 'part') put('---');
     else if (b.k === 'stanza') put(t.split(' / ').map(safe).join('\\\n'));
-    else if (b.k === 'foot') put(gray('译注：' + inline(t)));
+    else if (b.k === 'foot') put(gray((/^(?:译|译者|编辑|编者)?注(?=[\s　：:])/.test(t) ? '' : '译注：') + inline(t)));
     else if (['em', 'q', 'personq', 'person', 'lead', 'reader', 'volume', 'prompt', 'num'].includes(b.k)) put(strong(t));
     else if (['kicker', 'meta', 'note', 'aside', 'credit', 'book', 'booknote', 'job', 'orig', 'date', 'jump', 'source'].includes(b.k))
       put(gray(inline(t)));

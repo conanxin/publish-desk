@@ -154,6 +154,7 @@ const dayText = s => {
   const d = toDate(s);
   return `${d.getFullYear() === new Date().getFullYear() ? '' : d.getFullYear() + ' 年 '}${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 };
+const gapTo = s => (/^[A-Z]/.test(s) ? ' ' : '') + s; // 西文名字前面空一格
 const WD = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const hex = s =>
   String(s)
@@ -663,12 +664,15 @@ function drawSync() {
   const w = waiting();
   $('links').placeholder = w ? '把这一篇的原文拖进来，或者贴新的链接' : '贴链接、贴全文，或把 PDF、长截图拖进来';
 }
+// 排好了日子、还没到的，现在不用处理。先不摆到“手上”，到那天再拿出来
+const aheadOn = r => planOn(r).length > 0 && planOn(r).every(p => (dateOf(r, p.k) || '') > today());
 function groupOf(r) {
   if (stored(r)) return '';
   if (needs(r).length) return 'need';
   const s = r.p['稿件状态'] || '',
     plan = planOn(r).length;
   if (!plan && (doneOn(r).length || PLATS.every(p => stOf(r, p.k) === '不发'))) return '';
+  if (s === '已定稿' && aheadOn(r)) return 'ahead'; // 还没译完、没看完的照样在手上
   return { 已定稿: 'ready', 待校: 'proof', 已解读: 'pick' }[s] || 'wait';
 }
 const once = r => !stored(r) && doneOn(r).length === 1 && !planOn(r).length && PLATS.some(p => !stOf(r, p.k));
@@ -690,17 +694,20 @@ const GROUPS = [
   ['need', '发过了，还要补'],
 ];
 const TABS = [
-  ['hand', '手上', r => groupOf(r)],
+  ['hand', '手上', r => !['', 'ahead'].includes(groupOf(r))],
   ['week', '排期'],
   ['once', '补发', once],
   ['store', '存档', stored],
   ['all', '全部', () => true],
 ];
-// 收完一篇，接着看哪一篇：同一组的先来
+// 排到以后，那一篇会离开“手上”，先说一声
+const hold = (r, d) => (r.p['稿件状态'] === '已定稿' && d > today() ? '，先收进“排期”，到那天再摆出来' : '');
+// 收完一篇，接着看哪一篇：同一组的先来，到日子的最先。排在以后的不拿出来
 function nextOf(id) {
   const at = groupOf(rowOf(id)),
-    order = [at, ...GROUPS.map(g => g[0])].filter(k => k && k !== 'need'),
-    rows = [...S.rows].sort((a, b) => (b.p['序号'] || 0) - (a.p['序号'] || 0));
+    order = [at, ...GROUPS.map(g => g[0])].filter(k => k && !['need', 'ahead'].includes(k)),
+    late = r => dueOn(r).length > 0,
+    rows = [...S.rows].sort((a, b) => late(b) - late(a) || (b.p['序号'] || 0) - (a.p['序号'] || 0));
   for (const k of order) {
     const r = rows.find(v => v.id !== id && groupOf(v) === k);
     if (r) return r.id;
@@ -793,6 +800,18 @@ const planLine = () => {
   return n == null || early
     ? ''
     : `<button type="button" class="fold" data-act="plan">${n ? '下周' : '这一周'}的草案 ${planAt(n).length} 篇，等你看　去看看</button>`;
+};
+// 排好了日子的不占“手上”的地方，留一行字，点了到“排期”里看
+const aheadDays = () =>
+  S.rows
+    .filter(r => groupOf(r) === 'ahead')
+    .map(planDay)
+    .sort();
+const aheadLine = () => {
+  const l = aheadDays();
+  return l.length
+    ? `<button type="button" class="fold" data-act="ahead">排好了日子 ${l.length} 篇，最近 ${dayText(l[0]).replace(/^.*年 /, '')}　看看</button>`
+    : '';
 };
 // 旧稿的正文在哪里：台账里、译稿页里，还是要人拿文件来
 const bodyAt = (r, m = S.texts) =>
@@ -1005,8 +1024,8 @@ function drawList() {
   else if (!rows.length)
     h = q
       ? `<div class="empty">没有找到“${esc(S.q.trim())}”。</div>`
-      : (prefs.tab === 'hand' ? planLine() : '') +
-        `<div class="empty">${{ store: '还没有存档的稿子。读完不想译、译完不想发的，点“存档”就到这里。', once: '没有等着补发的稿子。' }[prefs.tab] || '手上没有稿子。在上面贴一个链接，或者拖一份 PDF、截图进来。'}</div>`;
+      : (prefs.tab === 'hand' ? planLine() + aheadLine() : '') +
+        `<div class="empty">${{ store: '还没有存档的稿子。读完不想译、译完不想发的，点“存档”就到这里。', once: '没有等着补发的稿子。' }[prefs.tab] || '手上没有要处理的稿子。在上面贴一个链接，或者拖一份 PDF、截图进来。'}</div>`;
   else if (cat) {
     h =
       (S.fitState === 'bad' ? `<p class="none">${badFit()}${esc(S.fitFail)}</p>` : '') +
@@ -1026,7 +1045,8 @@ function drawList() {
         const on = prefs.unfold || g.some(r => r.id === prefs.sel),
           bar = `<button type="button" class="fold" data-act="fold" aria-expanded="${on}">${n} ${g.length}　${on ? '收起' : '展开'}</button>`;
         return on ? group(bar, g) : `<section data-u>${bar}</section>`;
-      }).join('');
+      }).join('') +
+      (aheadLine() && `<section data-u>${aheadLine()}</section>`);
   else h = group(q ? `<h3>找到 ${rows.length} 篇</h3>` : prefs.tab === 'store' ? '<h3>不发的都在这里，随时能拿回来</h3>' : '', rows);
   $('items').classList.toggle('duo', !!q || ['once', 'store', 'all'].includes(prefs.tab));
   put($('items'), h);
@@ -1308,7 +1328,12 @@ function drawSheet() {
       ? `<span>已发布</span>${when}${link}${web(l) ? `<a class="b" href="${esc(l)}" target="_blank" rel="noopener">打开文章</a>` : ''}<button type="button" class="quiet" data-act="clear" data-k="${p.k}">撤回这条记录</button>${nextOf(r.id) ? '<button type="button" class="end" data-act="next">看下一篇</button>' : ''}`
       : `<a class="b" href="${p.open}" target="_blank" rel="noopener">${p.go}</a>${link}<button type="button" class="${doc && !next ? 'go' : ''}" data-act="done" data-k="${p.k}">记为已发布</button>
       ${s === '不发' ? `<span>记了${p.s}不发</span><button type="button" class="quiet" data-act="clear" data-k="${p.k}">改回来</button>` : `<details${s === '要发' ? ' open' : ''}><summary>改天发</summary><div>排到 ${when}<button type="button" data-act="on" data-k="${p.k}" data-n="1">明天</button>${s === '要发' ? `<button type="button" class="quiet" data-act="clear" data-k="${p.k}">不排了</button>` : ''}<button type="button" class="quiet" data-act="skip" data-k="${p.k}">${p.s}不发，别的平台发</button></div></details>`}<button type="button" class="end" data-act="store">不发了，存档</button>`;
-  put($('sheet'), list + `<div class="rec">${rec}</div>`);
+  // 还没到日子的，先说清现在不用做什么
+  const ahead =
+    s === '要发' && d > today()
+      ? `<p class="sug"><b>${dayText(d)}发${gapTo(p.s)}</b><span>到那天打开，它摆在最前面${!doc && ['file', 'page'].includes(bodyAt(r)) ? '，稿子也取好了' : ''}。现在不用做什么。</span></p>`
+      : '';
+  put($('sheet'), ahead + list + `<div class="rec">${rec}</div>`);
   const th = $('sheet').querySelector('[data-cover]');
   if (th && !th.src) th.src = cover;
   drawSaid();
@@ -1975,7 +2000,7 @@ function drawDrop(r) {
           ? `<p>${esc(look.fail)}${kept ? `排版文件记在 ${esc(where)}，` : ''}把排版 HTML 拖到这里也行。</p><div class="lead">${file}<button type="button" data-act="old">再取一次</button>${page}</div>${paste}`
           : bodyAt(r) === 'none'
             ? `<p>译稿页里没找到正文。${fileAt(r) ? `${fileAt(r)}，把它` : '把排版 HTML '}拖到这里。</p><div class="lead">${file.replace('<button ', '<button class="go" ')}<button type="button" data-act="old">再找一次</button>${page}</div>${paste}`
-            : `<p>译稿在 Notion 的译稿页里，取过来就能排成三个平台的版本。</p><div class="lead"><button type="button" class="go" data-act="old">从译稿页取稿</button>${file}${page}</div>${paste}`,
+            : `<p>译稿在 Notion 的译稿页里，取过来就能排成三个平台的版本。</p><div class="lead"><button type="button"${aheadOn(r) ? '' : ' class="go"'} data-act="old">从译稿页取稿</button>${file}${page}</div>${paste}`,
   );
 }
 // 取稿时图没有带过来的，在“配图”里留一句话。换了文件，或者补上了图，就不再说
@@ -2415,6 +2440,10 @@ Object.assign(act, {
     S.week = planNow() ?? 0;
     act.tab({ k: 'week' });
   },
+  ahead() {
+    S.week = Math.floor((toDate(aheadDays()[0]) - monday(0)) / 6048e5 + 0.02); // 多出来的一点，留给夏令时
+    act.tab({ k: 'week' });
+  },
   // 改草案：换一篇，不排，或者从头再排
   replan({ i, w }) {
     const k = iso(monday()),
@@ -2535,13 +2564,16 @@ Object.assign(act, {
     const r = cur();
     if (!r) return;
     const id = r.id,
-      next = nextOf(id),
-      props = { 稿件状态: '存档' };
+      next = prefs.tab === 'hand' ? nextOf(id) : '', // 在别的列表里存的，不把手上的稿子推到眼前
+      props = { 稿件状态: '存档' },
+      off = planOn(r) // 排好的日子会跟着撤掉，要说出来
+        .map(p => `${dateOf(r, p.k) ? dayText(dateOf(r, p.k)) : ''}发${gapTo(p.s)}`)
+        .join('、');
     for (const p of planOn(r)) Object.assign(props, { [p.st]: null, [p.dt]: null });
     work.halt(id);
     if (frameFor === id && pull()) draftOut(id);
     if (S.docs.has(id) || work.pairOf(id)) S.stale.add(id);
-    write(r, props, `${quoted(r)}存档了，在“存档”里随时能拿回来。`, false, true);
+    write(r, props, `${quoted(r)}存档了，${off ? off + '也取消了' : '在“存档”里随时能拿回来'}。`, false, true);
     goto(next || null, !next);
     $('slip').scrollIntoView({ block: 'nearest' });
   },
@@ -2556,7 +2588,7 @@ Object.assign(act, {
         稿件状态: doc ? (n && work.looks(r.id) ? '待校' : '已定稿') : n ? '翻译中' : p?.view || r.p['一句话'] ? '已解读' : '收件',
         ...(PLATS.every(q => stOf(r, q.k) === '不发') ? Object.fromEntries(PLATS.map(q => [q.st, null])) : {}),
       },
-      `${quoted(r)}拿回手上了。`,
+      doneOn(r).length && !planOn(r).length ? `${quoted(r)}拿出来了，在“补发”里。要发就在“改天发”里排个日子。` : `${quoted(r)}拿回手上了。`,
     );
     S.stage.delete(r.id);
     drawDraft();
@@ -2583,7 +2615,7 @@ Object.assign(act, {
   on({ k, n }) {
     const d = new Date();
     d.setDate(d.getDate() + Number(n));
-    write(cur(), { [PL[k].st]: '要发', [PL[k].dt]: iso(d) }, `${PL[k].s}排在 ${dayText(iso(d))}`);
+    write(cur(), { [PL[k].st]: '要发', [PL[k].dt]: iso(d) }, `${PL[k].s}排在 ${dayText(iso(d))}${hold(cur(), iso(d))}`);
   },
   done({ k }) {
     record(k);
@@ -2691,7 +2723,7 @@ document.addEventListener('change', e => {
     write(
       r,
       { [PL[k].dt]: t.value || null, ...(!on && t.value ? { [PL[k].st]: '要发' } : {}) },
-      t.value ? `${PL[k].s}${on ? '发布日期' : '排在'}：${dayText(t.value)}` : `${PL[k].s}日期空着`,
+      t.value ? `${PL[k].s}${on ? '发布日期' : '排在'}：${dayText(t.value)}${on ? '' : hold(r, t.value)}` : `${PL[k].s}日期空着`,
     );
   }
   if (f === 'l') {

@@ -270,8 +270,30 @@ export function applyView(p, v, { topics, kinds }) {
   } else p.meta = { ...p.meta, gist: m.gist };
   const { meta, drop, role, join, ...view } = v;
   p.pv = 1;
+  tidyRefs(p, view);
   p.view = { ...view, at: new Date().toISOString().slice(0, 10), ...(p.view?.web ? { web: p.view.web } : {}) };
   return p;
+}
+// 解读里提到的段落，有的后来当杂项去掉了，点了没有地方去。去掉的段号不留
+function tidyRefs(p, view) {
+  const ids = live(p).map(b => b.id),
+    has = n => {
+      const [a, b = a] = n.split('-').map(Number);
+      return ids.some(i => i >= a && i <= b);
+    },
+    fix = s =>
+      s
+        .replace(/［(\d+(?:[、-]\d+)*)］/g, (_, n) => {
+          const l = n.split('、').filter(has);
+          return l.length ? `［${l.join('、')}］` : '';
+        })
+        .replace(/（\s*）/g, ''),
+    walk = v => {
+      for (const k of Object.keys(v))
+        if (typeof v[k] === 'string') v[k] = fix(v[k]);
+        else if (v[k] && typeof v[k] === 'object') walk(v[k]);
+    };
+  walk(view);
 }
 export const guess = p => {
   const c = count(p);
