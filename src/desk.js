@@ -735,6 +735,12 @@ const plans = store.get('plans', {}); // 每周改过什么：留下的 pins、�
 S.fits = new Map();
 S.fitState = '';
 S.texts = new Map(Object.entries(store.get('texts', {}))); // 旧稿的正文查到在哪：file、page，或者 none
+const FIND = 2; // 找正文的规则改过一次，数字就加一，以前查到的不算，重新查
+if (store.get('textsBy', 0) !== FIND) {
+  S.texts.clear();
+  store.set('texts', {});
+  store.set('textsBy', FIND);
+}
 if (Date.now() - store.get('textsAt', 0) > 7 * 864e5) {
   // 没查到的，过七天忘掉再查一次，说不定已经补上了
   for (const [k, v] of S.texts) if (v === 'none') S.texts.delete(k);
@@ -807,10 +813,12 @@ async function oldPage(r, id = hex(r.p['译稿页']), deep = true) {
       part: !!(x?.truncated || x?.metadata?.truncated),
       files: filesIn(body),
       texts: textsIn(body, name),
+      home: [hex(String(x?.text || '').match(/<parent-page url="([^"]+)"/)?.[1]), x?.path].filter(Boolean), // 上一层是哪一页
     };
   if (deep && !o.files.length && !o.texts.length)
-    for (const l of linksIn(x?.text).filter(v => v.id !== id)) {
+    for (const l of linksIn(x?.text, name).filter(v => v.id !== id)) {
       const n = await oldPage(r, l.id, false).catch(() => null);
+      if (l.ask && !n?.home.some(h => o.home.includes(h))) continue; // 不是同一个项目下的，不拿它的
       if (n?.files.length || n?.texts.length) return { ...n, title: n.title || title, top: top.title || top.digest ? top : n.top }; // 题目在译文那一页上
     }
   return o;

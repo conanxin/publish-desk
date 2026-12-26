@@ -325,18 +325,35 @@ export function filesIn(content) {
     .map(([ref, name]) => ({ ref, name, web: /\.html?$/i.test(name) }))
     .sort((a, b) => b.web - a.web || /全译|译文/.test(b.name) - /全译|译文/.test(a.name));
 }
-// 译稿不在这一页时，它链接到的、题名写着“全译”的那几页，连同上一层的页面
-export function linksIn(page) {
-  const out = new Map();
-  for (const [, url, name] of [
-    ...String(page || '').matchAll(/<mention url="([^"]+)"[^>]*>([^<]*)<\/mention>/g),
-    ...String(page || '').matchAll(/<page url="([^"]+)"[^>]*>\s*([^<]*?)\s*<\/page>/g),
-    ...String(page || '').matchAll(/<parent-page url="([^"]+)" title="([^"]*)"/g),
-  ]) {
-    const id = url.replace(/-/g, '').match(/[0-9a-f]{32}/i)?.[0];
-    if (id && ZH.test(name) && !/复盘|手册|清单|规划|台账/.test(name)) out.set(id.toLowerCase(), name);
+// 译稿不在这一页时，去哪几页找：它的子页、上一层，和前面写明“译文”“全文”的链接。
+// 单独一行全是链接的，里面那几页要再验一下是不是同一个项目的（ask）。别的链接多半是以前几期的译稿，跟过去会拿错
+export function linksIn(page, name = '') {
+  const s = String(page || ''),
+    out = new Map(),
+    num = t => t.match(/^0?(\d{1,2})[\s　]/)?.[1],
+    add = (url, t, ask) => {
+      const id = url
+        .replace(/-/g, '')
+        .match(/[0-9a-f]{32}/i)?.[0]
+        .toLowerCase();
+      if (!id || !ZH.test(t) || /复盘|手册|清单|规划|台账/.test(t)) return;
+      if (ask && (/深读|精读|细读|解读/.test(t) || (num(name) && num(t) && num(name) !== num(t)))) return;
+      if (!out.has(id) || !ask) out.set(id, { id, name: t, ask: !!ask });
+    };
+  for (const l of s.split('\n')) {
+    const bare = !han(
+      l
+        .replace(/<mention [^>]*>[^<]*<\/mention>/g, '')
+        .replace(/\[[^\]]*\]\([^)]*\)/g, '')
+        .replace(/<[^>]+>/g, ''),
+    );
+    for (const m of l.matchAll(/<mention url="([^"]+)"[^>]*>([^<]*)<\/mention>/g))
+      if (/(?:全译|译文|译本|译稿|正文|全文)[^<>。]{0,12}$/.test(l.slice(0, m.index))) add(m[1], m[2]);
+      else if (bare) add(m[1], m[2], true);
   }
-  return [...out].map(([id, name]) => ({ id, name })).slice(0, 3);
+  for (const m of s.matchAll(/<page url="([^"]+)"[^>]*>\s*([^<]*?)\s*<\/page>/g)) add(m[1], m[2]);
+  for (const m of s.matchAll(/<parent-page url="([^"]+)" title="([^"]*)"/g)) add(m[1], m[2]);
+  return [...out.values()].slice(0, 3);
 }
 // 用 Markdown 写的译稿
 export function fromMd(text) {
@@ -457,6 +474,12 @@ const named = t =>
     .split(/[｜|　]+/)
     .filter(v => v && !ZH.test(v) && !ABOUT.test(v) && !/^(?:展开|点击|[上中下]篇|第.{1,3}部分|[一二三四五六七八九十\d.]+)/.test(v))
     .join('　');
+// 标题是“中文全译”“译文”“译稿全文”这样的才算，“译文怎么校的”不算；收在复盘、检索这些节下面的也不算
+const isZh = t =>
+  /全译|阅读全文/.test(t) ||
+  t
+    .split(/[\s　｜|·：:]+/)
+    .some(v => /^(?:[一二三四五六七八九十\d]+[、.．])?[^，。？！、]{0,6}(?:译文|译稿)(?:全文|正文|底稿)?(?:[（(].*)?$/.test(v));
 // 译文直接写在页面里时，把写着“全译”“译文”的每一节取出来，长的在前
 export function textsIn(content, name = '') {
   const L = plainLines(content),
@@ -467,7 +490,7 @@ export function textsIn(content, name = '') {
       return { ...top, name: n, ...v, title: top.title || v.title || (h.t ? named(h.t) : '') };
     };
   const all = heads
-    .filter(h => ZH.test(h.t) && !ABOUT.test(h.t))
+    .filter(h => isZh(h.t) && !ABOUT.test(h.t) && !heads.some(p => p.i < h.i && p.j >= h.j && /复盘|制作|检索|查证|编排/.test(p.t)))
     .map(h => ({ ...h, size: han(L.slice(h.i, h.j).join('')) }))
     .filter(h => h.size >= 800);
   // 页名写着“中文全译”，页里没有单独一节的，整页就是译文。有“正文”这个标题的，从那里开始，到谈排版、谈制作的地方为止
