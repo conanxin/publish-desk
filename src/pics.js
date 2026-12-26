@@ -192,6 +192,16 @@ export function placeOf(p, text, no) {
 export const wrapSVG = (src, w, h) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><image width="${w}" height="${h}" href="${src}"/></svg>`;
 export const unwrapSVG = t => String(t || '').match(/data:image\/(?:jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+/)?.[0] || '';
+// 工具给回来的图，拼成能直接显示的样子
+export function picIn(r) {
+  const l = r?.content || [],
+    b = l
+      .map(c => (c.type === 'image' ? c : c.resource?.blob ? { data: c.resource.blob, mimeType: c.resource.mimeType } : null))
+      .find(Boolean);
+  return b?.data && /^image\/(jpeg|png|gif|webp|avif)$/.test(b.mimeType)
+    ? `data:${b.mimeType};base64,${b.data}`
+    : unwrapSVG(b?.data && /svg/.test(b.mimeType) ? atob(b.data) : l.map(c => c.text || c.resource?.text || '').join(''));
+}
 export async function shrink(src, max = 188000) {
   const im = new Image();
   im.src = src;

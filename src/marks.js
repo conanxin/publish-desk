@@ -330,6 +330,7 @@ export function linksIn(page) {
   const out = new Map();
   for (const [, url, name] of [
     ...String(page || '').matchAll(/<mention url="([^"]+)"[^>]*>([^<]*)<\/mention>/g),
+    ...String(page || '').matchAll(/<page url="([^"]+)"[^>]*>\s*([^<]*?)\s*<\/page>/g),
     ...String(page || '').matchAll(/<parent-page url="([^"]+)" title="([^"]*)"/g),
   ]) {
     const id = url.replace(/-/g, '').match(/[0-9a-f]{32}/i)?.[0];
@@ -386,11 +387,17 @@ const clean = s =>
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&')
     .trim();
-const CLOCK = '\\[?\\d{1,2}:\\d{2}(?::\\d{2})?\\]?(?:\\(https?:[^)]*\\))?'; // 视频时间点
+// 视频时间点：带链接的、带方括号的，或者后面空一格的
+const AT = '\\d{1,2}:\\d{2}(?::\\d{2})?',
+  CLOCK = `(?:\\[${AT}\\]\\(https?:[^)]*\\)[\\s　]*|\\[${AT}\\][\\s　]*|${AT}(?:[　]\\s*|\\s{2,}|$))`,
+  HEAD_AT = new RegExp(`^(?:(\\d{1,2})[\\s　]*[／/|｜·][\\s　]*)?${CLOCK}[·|｜／/\\s　]*`),
+  NAME_AT = new RegExp(`^(\\*\\*[^*\\n]{1,24}\\*\\*[\\s　]*)${CLOCK}`),
+  LINE_AT = new RegExp(`^${CLOCK}`);
 const headText = s =>
   clean(s)
     .replace(/\*\*/g, '')
-    .replace(new RegExp('[\\s　·|｜]*' + CLOCK + '\\s*$'), '')
+    .replace(new RegExp(`[\\s　·|｜]*(?:\\[${AT}\\](?:\\(https?:[^)]*\\))?|${AT})\\s*$`), '')
+    .replace(HEAD_AT, (_, n) => (n ? n + '　' : ''))
     .trim();
 const blank = (L, i) => {
   while (i < L.length && !L[i]) i++;
@@ -436,29 +443,73 @@ export function topOf(content) {
       line(new RegExp('^\\*\\*原文(?:链接)?\\*\\*[\\s　：:]*\\[[^\\]]*\\]\\(' + URL_ + '\\)')),
   };
 }
+// 页名里去掉“深读与中文全译”这类交代，剩下的就是题目
+export const titleOf = name =>
+  String(name || '')
+    .replace(/^(?:0\d[\s　]+|\d{1,2}　+)/, '')
+    .split('｜')
+    .map(t => t.replace(/[\s　（(]*(?:完整)?(?:中文)?(?:全译|译文|译本|中译)[）)]*$/, '').trim())
+    .filter(t => t && !/深读|精读|细读|解读|复盘|排版|发布稿|核查|查证|听读|全译|译文|中译/.test(t))
+    .join('｜');
+// 标题里除了“中文全译”这类字，剩下的就是题目
+const named = t =>
+  t
+    .split(/[｜|　]+/)
+    .filter(v => v && !ZH.test(v) && !ABOUT.test(v) && !/^(?:展开|点击|[上中下]篇|第.{1,3}部分|[一二三四五六七八九十\d.]+)/.test(v))
+    .join('　');
 // 译文直接写在页面里时，把写着“全译”“译文”的每一节取出来，长的在前
 export function textsIn(content, name = '') {
   const L = plainLines(content),
-    top = topOf(content);
-  const all = outline(L)
+    top = topOf(content),
+    heads = outline(L),
+    cutOut = (n, h) => {
+      const v = section(L, h);
+      return { ...top, name: n, ...v, title: top.title || v.title || (h.t ? named(h.t) : '') };
+    };
+  const all = heads
     .filter(h => ZH.test(h.t) && !ABOUT.test(h.t))
     .map(h => ({ ...h, size: han(L.slice(h.i, h.j).join('')) }))
     .filter(h => h.size >= 800);
-  // 页名写着“中文全译”，页里没有单独一节的，整页就是译文
-  if (!all.length && ZH.test(name) && !/深读|精读|细读|解读/.test(name) && !ABOUT.test(name) && han(L.join('')) >= 800)
-    return [{ ...top, name, ...section(L, { i: 0, j: L.length }) }];
+  // 页名写着“中文全译”，页里没有单独一节的，整页就是译文。有“正文”这个标题的，从那里开始，到谈排版、谈制作的地方为止
+  if (!all.length && ZH.test(name) && !/深读|精读|细读|解读/.test(name) && !ABOUT.test(name) && han(L.join('')) >= 800) {
+    const i = heads.find(h => /^(?:访谈|演讲|译文)?正文$/.test(h.t))?.i || 0,
+      end = heads.find(h => h.i > i && /排版稿|公众号|复盘|制作|检索|查证|封面|配套文件/.test(h.t));
+    return [cutOut(name, { i, j: end ? end.i - 1 : L.length })];
+  }
   return all
     .filter(h => !all.some(v => v !== h && v.i <= h.i && v.j >= h.j))
     .sort((a, b) => b.size - a.size)
-    .map(h => ({ ...top, name: h.t, ...section(L, h) }));
+    .map(h => cutOut(h.t, h));
 }
+const SHOT = /^\[([^\]\n]+)\]\((https?:\/\/[^)\s]+?\.(?:jpe?g|png|webp|gif|avif)(?:\?[^)\s]*)?)\)$/i, // 整行就是一个图片链接
+  // 只有你自己打得开的链接，不能带进要发的稿子
+  OWN = /\[([^\]\n]*)\]\(https?:\/\/(?:chatgpt\.com|app\.notion\.com|(?:www\.)?notion\.so|claude\.ai)\/[^)\s]*\)/gi,
+  AD = /赞助|口播|^片[头尾]/;
+const capOf = s =>
+  s
+    .replace(/^[〔【［[(（]?\s*(?:配图|插图|照片|图)\s*\d{1,3}\s*[〕】］\])）]?[\s　.．、：:｜|]*/, '')
+    .replace(/^(?:查看|点开|打开)?(?:原图|大图)$/, '')
+    .trim();
 function section(L, { i, j }) {
-  const out = [];
-  let quote = 0,
+  const out = [],
+    refs = []; // 存在 Notion 里的图，要另外去取
+  let title = '',
+    quote = 0,
     note = 0,
+    no = 0,
     pics = 0,
     cut = 0,
+    ads = 0,
+    skip = false,
     begun = false;
+  const shot = (url, cap) => {
+    if (!/^(https?|notion-file-block):/.test(url)) return pics++;
+    const n = String(++no).padStart(2, '0');
+    out.push(`[配图] ${n}`);
+    if (cap) out.push(`[图注] ${cap}`);
+    if (/^http/.test(url)) out.push(`[编辑提示] 图源 ${n} ${url.replace(/^http:/, 'https:')}`);
+    else refs.push([n, url]);
+  };
   for (; i < j; i++) {
     const l = L[i];
     if (!l) continue;
@@ -470,33 +521,68 @@ function section(L, { i, j }) {
     }
     if (t != null && t !== false) {
       begun = true;
-      if (t && !/点击.{0,4}展开/.test(t)) out.push('## ' + t);
+      skip = AD.test(t); // 节目的片头、片尾和赞助口播
+      if (skip) ads++;
+      else if (t && !/点击.{0,4}展开/.test(t)) out.push('## ' + t);
       continue;
     }
+    if (skip) continue;
     if (/^<quote\b/.test(l)) quote++;
     if (/^<\/quote>/.test(l)) quote--;
     if (/^<callout\b/.test(l)) note++;
     if (/^<\/callout>/.test(l)) note--;
-    if (/^<image\b|^!\[/.test(l)) pics++;
-    if (/^<[^>]+>$/.test(l) || /^<image\b|^!\[|^-{3,}$/.test(l)) continue;
-    const s = clean(l)
-      .replace(new RegExp('^' + CLOCK + '[\\s　]*'), '')
+    // 图：图注写在标签中间，或者写成图注带着原图的链接
+    const im = l.match(/^<image\b[^>]*?\bsource="([^"]+)"[^>]*?(\/?)>(.*)$/),
+      md = l.match(/^!\[([^\]]*)\]\(([^)\s]+)[^)]*\)$/);
+    if (im) {
+      let cap = im[3];
+      while (!im[2] && !/<\/image>/.test(cap) && i + 1 < j) cap += ' ' + L[++i];
+      shot(im[1].replace(/&amp;/g, '&'), capOf(clean(cap.replace(/<\/image>.*$/, ''))));
+      continue;
+    }
+    if (md) {
+      shot(md[2].replace(/&amp;/g, '&'), capOf(clean(md[1])));
+      continue;
+    }
+    if (/^<[^>]+>$/.test(l) || /^-{3,}$/.test(l)) continue;
+    let s = clean(l)
+      .replace(LINE_AT, '')
+      .replace(NAME_AT, '$1')
+      .replace(new RegExp(`^\\*\\*([^*\\n]{1,24}?)[\\s　]+${AT}\\*\\*`), '**$1**')
       .replace(/\[返回(?=[^\]\n]+\]\()/g, '[') // “返回英文文字稿”是给那一页用的，发出去只写“英文文字稿”
+      .replace(/^>\s*(\*\*)?(译注|注|编者按)(\*\*)?[\s　：:]+/, '[注释] $2　')
+      .replace(/^[-*+]\s+(?!\[[ x]\])/, '· ')
       .trim();
+    const mine = s.replace(OWN, '');
+    if (mine !== s) {
+      if (han(mine) < 6) continue;
+      s = s.replace(OWN, '$1');
+    }
     if (!s) continue;
+    const pic = s.match(SHOT);
+    if (pic) {
+      shot(pic[2], capOf(pic[1]));
+      continue;
+    }
     // 开头交代底本、查过哪些版本的几段，是写给自己看的
     if (
       !begun &&
-      (/^\*\*[^*]{0,12}(检索|底本|译本|版本|校对|核对)[^*]{0,8}\*\*/.test(s) || (cut && /全译|译出|译注|底本|编译所加|核对/.test(s)))
+      (/^(?:> )?\*\*[^*]{0,12}(检索|底本|译本|版本|校对|核对)[^*]{0,8}\*\*/.test(s) || (cut && /全译|译出|译注|底本|编译所加|核对/.test(s)))
     ) {
       cut++;
+      continue;
+    }
+    // 第一行就是整行加粗的题目，后面顶多跟着原题的链接
+    const first = !out.length && !title && s.match(/^\*\*([^*]{3,60})\*\*(?:[\s　]*\[[^\]\n]*[A-Za-z][^\]\n]*\]\(https?:[^)\s]*\))?$/);
+    if (first && !/^(?:导语|导言|引言|前言|编者按|译者按|作者|目录|原文)/.test(first[1])) {
+      title = first[1].trim();
       continue;
     }
     if (!/^\*\*[^*]+\*\*$/.test(s)) begun = begun || han(s) > 60;
     out.push(note ? '[注释] ' + s : quote ? '> ' + s : s);
   }
   while (/^## /.test(out.at(-1) || '')) out.pop();
-  return { text: out.join('\n'), size: han(out.join('')), pics, cut };
+  return { title, text: out.join('\n'), size: han(out.filter(v => !/^\[(配图|编辑提示)\]/.test(v)).join('')), pics, cut, ads, refs };
 }
 
 // 一块不超过四万五千字节，再长 Notion 不一定收

@@ -16,6 +16,7 @@ import {
   unnest,
   cleanURL,
   esc,
+  titleOf,
 } from './marks.js';
 import { compose, isNew, isOurs, layoutOf, srcText, viewText, zhText } from './page.js';
 import { digestPrompt, live, readDigest, sameText } from './translate.js';
@@ -226,7 +227,7 @@ function toast(text, todo) {
     () => {
       t.hidden = true;
     },
-    a ? 11000 : 5200,
+    a ? 11000 : Math.min(11000, Math.max(5200, text.length * 150)), // 话长的多留一会儿
   );
 }
 
@@ -354,7 +355,7 @@ async function load() {
     S.rows = [...new Map(rows.filter(x => x.id && !(x.p['备注'] || '').startsWith(GONE)).map(x => [x.id, x])).values()];
     S.at = new Date();
     hint('');
-    loadFits();
+    loadFits().then(() => setTimeout(scout, 2500));
     nums.load();
   } catch (e) {
     S.fail = explain(e);
@@ -733,7 +734,13 @@ function weekOf() {
 const plans = store.get('plans', {}); // 每周改过什么：留下的 pins、换掉的 no、不排的 off、定好的 shut
 S.fits = new Map();
 S.fitState = '';
-S.texts = new Map(Object.entries(store.get('texts', {})));
+S.texts = new Map(Object.entries(store.get('texts', {}))); // 旧稿的正文查到在哪：file、page，或者 none
+if (Date.now() - store.get('textsAt', 0) > 7 * 864e5) {
+  // 没查到的，过七天忘掉再查一次，说不定已经补上了
+  for (const [k, v] of S.texts) if (v === 'none') S.texts.delete(k);
+  store.set('textsAt', Date.now());
+}
+S.known = new Map(S.texts); // 排草案用的那一份。正看着草案时不换，见 drawList
 async function loadFits() {
   if (!hex(config.plan?.page)) return;
   S.fitState ||= 'wait';
@@ -756,7 +763,7 @@ const lines = (...l) =>
     .filter(Boolean)
     .map(t => t.replace(/[。！？]?$/, m => m || '。'))
     .join('');
-const planX = w => ({ rows: S.rows, fits: S.fits, week: w, today: today(), pull: nums.pull, ...plans[w] });
+const planX = w => ({ rows: S.rows, fits: S.fits, week: w, today: today(), pull: nums.pull, text: r => bodyAt(r, S.known), ...plans[w] });
 // 这一周过了星期三就不再排，从下一周排起。前一周没定下来，后一周先不排
 function planAt(n) {
   const w = iso(monday(n));
@@ -782,19 +789,17 @@ const planLine = () => {
     : `<button type="button" class="fold" data-act="plan">${n ? '下周' : '这一周'}的草案 ${planAt(n).length} 篇，等你看　去看看</button>`;
 };
 // 旧稿的正文在哪里：台账里、译稿页里，还是要人拿文件来
-const bodyAt = r => (r.p['排版文件在哪'] === '台账' ? 'here' : web(r.p['译稿页']) ? S.texts.get(r.id) : 'none');
+const bodyAt = (r, m = S.texts) =>
+  r.p['排版文件在哪'] === '台账' || S.docs.has(r.id) ? 'here' : web(r.p['译稿页']) ? m.get(r.id) : 'none';
 const whereOf = o => (o.files.some(f => f.web) ? 'file' : o.texts.length || o.files.length ? 'page' : 'none');
-const BODY = { file: '译稿页里附着排版文件', page: '译稿页里有全文', none: '译稿页里没有全文，发的时候要你把排版文件拖进来' };
+const BODY = { file: '译稿页里附着排版文件', page: '译稿页里有全文' };
+const bodyText = r => (bodyAt(r) === 'none' ? lostText(r) + `，发的时候要你把${fileAt(r) ? '它' : '译稿'}拖进来` : BODY[bodyAt(r)]);
 // 先看这一页，这一页没有译稿，再看它链接到的“全译”页
 async function oldPage(r, id = hex(r.p['译稿页']), deep = true) {
   const x = await call('notion-fetch', { id }),
     body = contentOf(x?.text),
     name = String(x?.title || ''),
-    // 页名里去掉“深读与中文全译”这类交代，剩下的就是题目
-    title = name
-      .split('｜')
-      .filter(t => !/全译|深读|精读|细读|解读|复盘|排版|发布稿|核查|查证|中译/.test(t))
-      .join('｜'),
+    title = titleOf(name),
     top = topOf(body),
     o = {
       title,
@@ -806,30 +811,61 @@ async function oldPage(r, id = hex(r.p['译稿页']), deep = true) {
   if (deep && !o.files.length && !o.texts.length)
     for (const l of linksIn(x?.text).filter(v => v.id !== id)) {
       const n = await oldPage(r, l.id, false).catch(() => null);
-      if (n?.files.length || n?.texts.length) return { ...n, title: title || n.title, top: top.title || top.digest ? top : n.top };
+      if (n?.files.length || n?.texts.length) return { ...n, title: n.title || title, top: top.title || top.digest ? top : n.top }; // 题目在译文那一页上
     }
   return o;
 }
+const found = (id, o) => {
+  S.texts.set(id, whereOf(o));
+  store.set('texts', Object.fromEntries(S.texts));
+};
 const peeking = new Set();
-async function peek(l) {
-  for (const r of l) {
-    if (!mcp || !r || bodyAt(r) || peeking.has(r.id)) continue;
-    peeking.add(r.id);
-    try {
-      const o = await oldPage(r);
-      S.texts.set(r.id, whereOf(o));
-      store.set('texts', Object.fromEntries(S.texts));
-      drawList();
-    } catch {
-      /* 没查到就不写，打开那篇时再查 */
-    }
+// 查一篇的正文在哪。没读成就不写，打开那一篇时再查
+async function look(r) {
+  if (peeking.has(r.id)) return true;
+  peeking.add(r.id);
+  try {
+    found(r.id, await oldPage(r));
+    return true;
+  } catch {
+    return false;
   }
 }
+async function peek(l) {
+  for (const r of l) if (mcp && r && !bodyAt(r) && !peeking.has(r.id) && (await look(r))) drawList();
+}
+// 趁空把值得补发的旧稿查一遍，查过的记住。草案先挑正文取得到的，到那天就不用到处找文件
+async function scout() {
+  if (S.scouting || !mcp) return;
+  S.scouting = true;
+  const l = S.rows.filter(r => once(r) && !stOf(r, 'md') && fit(r).md > 1 && !bodyAt(r));
+  l.sort((a, b) => fit(b).md - fit(a).md || fit(a).rank - fit(b).rank);
+  let bad = 0;
+  for (const r of l.slice(0, 40)) {
+    bad = (await look(r)) ? 0 : bad + 1;
+    if (bad > 1) break; // 连着两篇读不成，多半是 Notion 忙，下次打开再查
+    await new Promise(ok => setTimeout(ok, 350));
+  }
+  S.scouting = false;
+  if (l.length) drawList();
+}
+// “补发”里正看着的这一页，也顺手查
+let browsing;
+const browse = l => {
+  clearTimeout(browsing);
+  if (l.length) browsing = setTimeout(() => peek(l), 900);
+};
+// 译稿页里没有正文的，说清排版文件记在哪里
+const fileAt = r => {
+  const w = r.p['排版文件在哪'] || '';
+  return w && !/没有|Notion|台账/.test(w) ? `排版文件在${/^[A-Z]/.test(w) ? ' ' : ''}${w}` : '';
+};
+const lostText = r => ['没找到正文', fileAt(r)].filter(Boolean).join('，');
 function draftHTML(v, i, x, plan) {
   const r = rowOf(v.id),
     p = PL[v.k],
     days = openDays(x, plan, i);
-  return `<li class="dft"><button type="button" class="it" data-act="pick" data-id="${r.id}" data-k="${v.k}" aria-current="${r.id === prefs.sel}"><span class="nm">${esc(nameOf(r))}</span><span class="ms"><span class="mk draft" title="草案：发到${/^[A-Z]/.test(p.n) ? ' ' : ''}${p.n}">${p.m}</span></span><span class="on1 all">${esc(lines(fit(r).why, nums.why(r, v.k), BODY[bodyAt(r)]))}</span></button><div class="dops"><button type="button" class="quiet" data-act="replan" data-i="${i}" data-w="other">换一篇</button><select id="move-${i}" data-move="${i}" aria-label="改到哪天">${days.map(d => `<option value="${d}"${d === v.d ? ' selected' : ''}>${WD[toDate(d).getDay()]} ${toDate(d).getDate()} 日</option>`).join('')}</select><button type="button" class="quiet" data-act="replan" data-i="${i}" data-w="off">不排</button></div></li>`;
+  return `<li class="dft"><button type="button" class="it" data-act="pick" data-id="${r.id}" data-k="${v.k}" aria-current="${r.id === prefs.sel}"><span class="nm">${esc(nameOf(r))}</span><span class="ms"><span class="mk draft" title="草案：发到${/^[A-Z]/.test(p.n) ? ' ' : ''}${p.n}">${p.m}</span></span><span class="on1 all">${esc(lines(fit(r).why, nums.why(r, v.k), bodyText(r)))}</span></button><div class="dops"><button type="button" class="quiet" data-act="replan" data-i="${i}" data-w="other">换一篇</button><select id="move-${i}" data-move="${i}" aria-label="改到哪天">${days.map(d => `<option value="${d}"${d === v.d ? ' selected' : ''}>${WD[toDate(d).getDay()]} ${toDate(d).getDate()} 日</option>`).join('')}</select><button type="button" class="quiet" data-act="replan" data-i="${i}" data-w="off">不排</button></div></li>`;
 }
 function weekHTML() {
   const days = weekOf(),
@@ -888,6 +924,7 @@ function item(r, k) {
     miss = !run && work.missOf(r.id),
     s = r.p['稿件状态'],
     read = !run && !miss && (s === '已解读' || stored(r)),
+    lost = k && bodyAt(r) === 'none', // 不用再发的不说
     dots = l => l.filter(Boolean).join(' · '),
     sub =
       run ||
@@ -907,7 +944,7 @@ function item(r, k) {
     more = again
       ? [dots([needs(r).join('、'), !why.includes(r.p['体裁']) && r.p['体裁'], nums.brief(r)]), why].filter(Boolean).join('　') // 理由里说过体裁的，不再写一遍
       : read && r.p['一句话'];
-  return `<li><button type="button" class="it row" id="it-${r.id}" data-act="pick" data-id="${r.id}"${k ? ` data-k="${k}"` : ''} aria-current="${r.id === prefs.sel}"><span class="nm">${esc(nameOf(r))}</span>${sub || !again ? `<span class="sb${miss ? ' bad' : ''}">${esc(sub)}</span>` : ''}${again ? '' : `<span class="ms">${PLATS.map(p => mark(r, p)).join('')}</span>`}${more ? `<span class="on1${again ? ' why' : ''}">${esc(more)}</span>` : ''}</button></li>`;
+  return `<li><button type="button" class="it row" id="it-${r.id}" data-act="pick" data-id="${r.id}"${k ? ` data-k="${k}"` : ''} aria-current="${r.id === prefs.sel}"><span class="nm">${esc(nameOf(r))}</span>${sub || !again ? `<span class="sb${miss ? ' bad' : ''}">${esc(sub)}</span>` : ''}${again ? '' : `<span class="ms">${PLATS.map(p => mark(r, p)).join('')}</span>`}${more || lost ? `<span class="on1${again ? ' why' : ''}">${lost ? '<b>没找到正文</b>　' : ''}${esc(more)}</span>` : ''}</button></li>`;
 }
 const group = (head, l, k) => `<section>${head}<ul>${l.map(r => item(r, k)).join('')}</ul></section>`;
 function drawList() {
@@ -920,6 +957,10 @@ function drawList() {
   );
   const q = S.q.trim().toLowerCase(),
     tab = TABS.find(t => t[0] === prefs.tab) || TABS[0];
+  // 正看着草案时，后来查到的先不拿来换它，离开再回来才换
+  const spot = prefs.tab === 'week' && !q ? 'w' + S.week : '';
+  if (!spot || spot !== S.spot) S.known = new Map(S.texts);
+  S.spot = spot;
   const hit = r =>
     !q ||
     [nameOf(r), r.p['主题'], r.p['体裁'], r.p['备注'], r.p['原文链接'], r.p['稿件状态'], r.p['一句话']].join(' ').toLowerCase().includes(q);
@@ -1071,6 +1112,11 @@ function fitList() {
           btn(PG.at + 1, 'next', '下一页', '<i class="r"></i>', PG.at < n - 1 ? '' : ' disabled'),
   );
   nav.hidden = n < 2;
+  browse(
+    prefs.tab === 'once' && !S.q.trim()
+      ? PG.pages[PG.at].rows.map(i => rowOf(idOf(i))).filter(r => r && !bodyAt(r) && onceOf(r) !== '不用再发')
+      : [],
+  );
 }
 addEventListener('resize', () => {
   // 手机上地址栏一收、键盘一弹，高度就变，不跟着重排
@@ -1309,8 +1355,11 @@ function drawFigs() {
   const extra = v =>
     `<li><div class="ph no">${S.art.get(id)?.has(v.img) ? `<img data-key="${esc(v.img)}" alt="">` : `<span>原文里有这张，没放进来<small>${esc(P.fileOf(v.img))}</small></span>`}</div><div class="fa">${b('figin', '放进去', `data-id="${v.id}"`, '')}</div></li>`;
   const none = !figs.length && !off.length,
+    less = !figs.some(f => has(f.no)) && store.get('lack', {})[id],
     title = none
-      ? '没有配图'
+      ? less
+        ? '配图没有带过来'
+        : '没有配图'
       : figs.length
         ? `配图 ${figs.length} 张${bad.length && !busy ? `，${bad.length} 张没取到` : ''}`
         : '配图还没放进来',
@@ -1318,7 +1367,7 @@ function drawFigs() {
   el.hidden = false;
   put(
     el,
-    `<details${open ? ' open' : ''}><summary>${title}</summary>${figs.length + off.length ? `<ol>${[...bad, ...figs.filter(f => has(f.no))].map(card).join('')}${off.map(extra).join('')}</ol>` : ''}<div class="lead">${b('figadd', '加一张图', '', '')}${web(url) && !busy && (none || !off.length) ? b('hunt', none ? '到原网页找' : '到原网页再找找') : ''}${bad.filter(f => !gone(f.no)).length > 1 && !busy ? b('figtry', '没取到的都再取一次') : ''}</div></details>`,
+    `<details${open ? ' open' : ''}><summary>${title}</summary>${figs.length + off.length ? `<ol>${[...bad, ...figs.filter(f => has(f.no))].map(card).join('')}${off.map(extra).join('')}</ol>` : ''}${less ? `<p class="tip">${esc(less)}</p>` : ''}<div class="lead">${less ? `<a class="b" href="${esc(r.p['译稿页'])}" target="_blank" rel="noopener">打开译稿页</a><button type="button" data-act="file">选排版文件</button>` : ''}${b('figadd', '加一张图', '', '')}${web(url) && !busy && (none || !off.length) ? b('hunt', none ? '到原网页找' : '到原网页再找找') : ''}${bad.filter(f => !gone(f.no)).length > 1 && !busy ? b('figtry', '没取到的都再取一次') : ''}</div></details>`,
   );
   for (const im of el.querySelectorAll('img'))
     if (!im.src) im.src = im.dataset.art ? doc.art.get(im.dataset.art).src : S.art.get(id).get(im.dataset.key);
@@ -1610,6 +1659,7 @@ function setText(id, text) {
 function take(id, doc, note) {
   doc.text = doc.text.split('\n').map(unnest).join('\n');
   S.docs.set(id, Object.assign(doc, { dirty: true }));
+  lack(id);
   draftOut(id);
   S.stage.set(id, 'lay');
   recopy(id);
@@ -1915,9 +1965,17 @@ function drawDrop(r) {
         ? `<p>${esc(look.say || '')}译稿页里有 ${look.list.length} 份，用哪一份？</p><div class="lead">${look.list.map((o, i) => `<button type="button" data-act="old" data-n="${i}" class="${i ? '' : 'go'}">${esc(o.name)}</button>`).join('')}</div>`
         : look?.fail
           ? `<p>${esc(look.fail)}${kept ? `排版文件记在 ${esc(where)}，` : ''}把排版 HTML 拖到这里也行。</p><div class="lead">${file}<button type="button" data-act="old">再取一次</button>${page}</div>${paste}`
-          : `<p>译稿在 Notion 的译稿页里，取过来就能排成三个平台的版本。</p><div class="lead"><button type="button" class="go" data-act="old">从译稿页取稿</button>${file}${page}</div>${paste}`,
+          : bodyAt(r) === 'none'
+            ? `<p>译稿页里没找到正文。${fileAt(r) ? `${fileAt(r)}，把它` : '把排版 HTML '}拖到这里。</p><div class="lead">${file.replace('<button ', '<button class="go" ')}<button type="button" data-act="old">再找一次</button>${page}</div>${paste}`
+            : `<p>译稿在 Notion 的译稿页里，取过来就能排成三个平台的版本。</p><div class="lead"><button type="button" class="go" data-act="old">从译稿页取稿</button>${file}${page}</div>${paste}`,
   );
 }
+// 取稿时图没有带过来的，在“配图”里留一句话。换了文件，或者补上了图，就不再说
+const lack = (id, t) => {
+  const m = store.get('lack', {});
+  t ? (m[id] = t) : delete m[id];
+  store.set('lack', m);
+};
 // 从译稿页取稿：页里附的排版文件优先，没有或者取不来，就取写成文字的译文
 const niceName = s =>
   s
@@ -1931,7 +1989,7 @@ async function takeOld(r, n) {
       if (prefs.sel === id) drawDrop(cur());
     },
     had = S.old?.id === id && S.old.list ? S.old : null;
-  let { list, rest, say = '' } = had || {};
+  let { list, rest, say = '', big } = had || {};
   show({ busy: true });
   try {
     if (!list) {
@@ -1941,8 +1999,7 @@ async function takeOld(r, n) {
           ...o.texts.map(t => ({ name: `${t.name}，${(t.size / 1e4).toFixed(1)} 万字`, t })),
           ...o.files.filter(f => !f.web).map(f => ({ name: niceName(f.name), ref: f.ref })),
         ].map(v => ({ ...v, title: o.title, top: o.top, part: o.part }));
-      S.texts.set(id, whereOf(o));
-      store.set('texts', Object.fromEntries(S.texts));
+      found(id, o);
       [list, rest] = html.length ? [html, text] : [text, []];
       if (!list.length) return show({ fail: '译稿页里没有附排版文件，也没有写着“全译”的一节。' });
       if (list.length > 1) return show({ list, rest });
@@ -1952,16 +2009,28 @@ async function takeOld(r, n) {
       got = await readOld(list[n || 0]);
     } catch (e) {
       if (!rest?.length) throw e;
-      say = `排版文件没有取到（${e?.code === 'response_too_large' ? '带着图，太大了' : explain(e).replace(/。$/, '')}），用的是译文的文字，图和版式要再看。`;
-      if (rest.length > 1) return show({ list: rest, rest: [], say });
+      big = true;
+      say = `排版文件没有取到（${e?.code === 'response_too_large' ? '带着图，太大了' : explain(e).replace(/。$/, '')}），用的是译文的文字。`;
+      if (rest.length > 1) return show({ list: rest, rest: [], say, big });
       got = await readOld(rest[0]);
     }
-    const { doc, note } = got;
+    const { doc, note, pics } = got;
     doc.title ||= nameOf(r);
     doc.url ||= r.p['原文链接'] || '';
     S.old = null;
     if (!rowOf(id)) return;
-    take(id, doc, [say, note].filter(Boolean).join(''));
+    // 排版文件没取到，文字稿里又没写图在哪；或者有图没取来：在“配图”里说清楚怎么补
+    const bare = big && !P.figures(doc.text).length;
+    take(id, doc, [say, note, bare && '图怎么补，写在“配图”里。'].filter(Boolean).join(''));
+    if (bare || pics) {
+      lack(
+        id,
+        bare
+          ? '排版文件太大，没有取到，图还在那里面。到译稿页下载它，拖到这里，图和版式就都有了。'
+          : `译稿页里有 ${pics} 张图没有取到。到译稿页存下来，在这里加；有排版文件的，拖到这里更省事。`,
+      );
+      drawFigs();
+    }
     draftDigest(id);
   } catch (e) {
     show({ fail: '没有取到。' + explain(e) });
@@ -2023,9 +2092,18 @@ async function readOld(o) {
     }
     t = fromMd(text);
   }
+  const art = new Map();
+  // 存在 Notion 里的图，一张一张取过来
+  await work.pool(t.refs || [], 3, async ([no, ref]) => {
+    const src = P.picIn(await raw('Notion', 'notion-get-file-content', { file: ref }).catch(() => null));
+    if (src) art.set(no, { src, alt: '' });
+  });
+  const pics = (t.pics || 0) + (t.refs?.length || 0) - art.size,
+    have = P.figures(t.text).length - (t.refs?.length || 0) + art.size;
   note = [
-    `取来了，${t.size} 字。`,
-    t.pics && `页里的 ${t.pics} 张图没有带过来，在“配图”里补。`,
+    `取来了，${t.size} 字${have ? `，${have} 张配图` : ''}。`,
+    pics && `有 ${pics} 张图没有带过来，在“配图”里补。`,
+    t.ads && `片头、片尾和赞助口播 ${t.ads} 节没有带。`,
     t.cut && `开头 ${t.cut} 段版本说明没有带。`,
     t.pages && `${t.pages} 处原刊页码没有带。`,
     o.part && '这一页很长，Notion 没有给全，对一下结尾。',
@@ -2038,8 +2116,9 @@ async function readOld(o) {
     digest: t.digest || o.top?.digest || '',
     url: t.url || o.top?.url || '',
     text: t.text,
+    art,
   };
-  return { doc: { ...blankDoc(), ...doc }, note };
+  return { doc: { ...blankDoc(), ...doc }, note, pics };
 }
 
 /* ---------- 台账里的稿子 ---------- */
@@ -2331,12 +2410,14 @@ Object.assign(act, {
   // 改草案：换一篇，不排，或者从头再排
   replan({ i, w }) {
     const k = iso(monday()),
-      x = planX(k),
+      x = { ...planX(k), text: r => bodyAt(r) },
       plan = planAt(S.week),
       v = plan[i],
       mine = { pins: plan, no: x.no || [], off: x.off || [] };
-    if (w === 'reset') savePlan(k, null);
-    else if (w === 'off') savePlan(k, { ...mine, pins: plan.filter(q => q !== v), off: [...mine.off, v.k + v.d] });
+    if (w === 'reset') {
+      savePlan(k, null);
+      S.spot = null;
+    } else if (w === 'off') savePlan(k, { ...mine, pins: plan.filter(q => q !== v), off: [...mine.off, v.k + v.d] });
     else {
       // 换过一轮就从头再来
       let id = nextFor(x, plan, Number(i)),

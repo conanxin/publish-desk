@@ -99,7 +99,7 @@ export function fitOf(r, fits) {
 
 /* ---------- 一周怎么排 ---------- */
 const LIVE = ['要发', '已发布'];
-function board({ rows, fits, week, no = [], pull }) {
+function board({ rows, fits, week, no = [], pull, text }) {
   const all = daysOf(week),
     out = [], // 草案：{ k, d, id }
     row = new Map(rows.map(r => [r.id, r])),
@@ -133,14 +133,18 @@ function board({ rows, fits, week, no = [], pull }) {
   const clash = (r, k, d) => !!r.p['主题'] && [-1, 0, 1].some(n => topicsOn(k, add(d, n)).includes(r.p['主题']));
   const fits1 = (r, k, d) => can(r, k) && level(r, k) >= 2 && gap(r.p['时效'], d) != null && after(r, k, d) && !clash(r, k, d);
   // 时效 25，平台匹配 25，正文在手 20，主题间隔 15，读的人多不多 15。没有阅读数据时，最后一项都算 7
+  // 查过了没有正文的倒扣，别的都排不上了才轮到它
+  const inHand = r => {
+    const at = text?.(r);
+    return at === 'none' ? -60 : r.p['排版文件在哪'] === '台账' ? 20 : at || fit(r).text ? 16 : r.p['译稿页'] ? 8 : 2;
+  };
   const score = (r, k, d) => {
     const s = r.p['时效'],
-      f = fit(r),
       same = all.some(x => topicsOn(k, x).includes(r.p['主题']));
     return (
       (SEASON[s] ? 25 - Math.min(10, Math.abs(gap(s, d))) : s === '近期' ? 18 : 8) +
       (level(r, k) === 3 ? 25 : 12) +
-      (r.p['排版文件在哪'] === '台账' ? 20 : f.text ? 16 : r.p['译稿页'] ? 8 : 2) +
+      inHand(r) +
       (same ? 5 : 15) +
       (pull ? pull(r, k) : 7)
     );

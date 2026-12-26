@@ -890,15 +890,7 @@ export function setup(x) {
         const down = figs.filter(f => have.has(f.no) && !seen(doc, f.no));
         n = 0;
         await pool(down, 3, async f => {
-          const r = await raw('Notion', 'notion-get-file-content', { file: have.get(f.no) }).catch(() => null),
-            l = r?.content || [],
-            b = l
-              .map(c => (c.type === 'image' ? c : c.resource?.blob ? { data: c.resource.blob, mimeType: c.resource.mimeType } : null))
-              .find(Boolean);
-          const src =
-            b?.data && /^image\/(jpeg|png|gif|webp|avif)$/.test(b.mimeType)
-              ? `data:${b.mimeType};base64,${b.data}`
-              : P.unwrapSVG(b?.data && /svg/.test(b.mimeType) ? atob(b.data) : l.map(c => c.text || c.resource?.text || '').join(''));
+          const src = P.picIn(await raw('Notion', 'notion-get-file-content', { file: have.get(f.no) }).catch(() => null));
           if (src) {
             art.set(keyOf(id, f) || '#' + f.no, src);
             lost.delete(f.no);
@@ -1559,13 +1551,13 @@ export function setup(x) {
     store.set('pair:' + id, null);
     setMiss(id, '');
   }
-  // 排版文件里带来的图，记下来，也存一份进台账
+  // 排版文件里带来的图，记下来，也存一份进台账。只有原图地址的，趁现在去取
   async function adopt(id, doc) {
     const art = await artOf(id);
     for (const [no, v] of doc.art) if (/^data:/.test(v.src)) art.set('#' + no, v.src);
     saveArt(id);
     S.kept.delete(id);
-    if (doc.art.size) bring(id).catch(() => {});
+    if (P.figures(doc.text).length) bring(id).catch(() => {});
   }
 
   const act = {
@@ -1957,6 +1949,7 @@ export function setup(x) {
     fresh,
     queued,
     bring,
+    pool,
     mend,
     spare,
     adopt,
