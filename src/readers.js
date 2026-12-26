@@ -116,7 +116,7 @@ export function setup(x) {
           : !last
             ? '还没有记过。放一份后台的数据进来，草案会让读的人多的先发。'
             : `${dayText(last)}记过。${n ? `还有 ${n} 篇发满七天，没有数。` : '发满七天的都有数了。'}`;
-    return `<h3>阅读数据</h3><p class="none">${esc(t)}</p><button type="button" data-act="nums">${last ? '看数据，再放一份' : '放一份进来'}</button>`;
+    return `<p class="nb"><b>阅读数据</b>${esc(t)}　<button type="button" class="ln" data-act="nums">${last ? '看数据，再放一份' : '放一份进来'}</button></p>`;
   }
 
   /* ---------- 收一份：表格、复制来的一页、截图 ---------- */

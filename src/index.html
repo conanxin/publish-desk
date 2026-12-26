@@ -13,6 +13,7 @@
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
+html{scrollbar-gutter:stable}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,-apple-system,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;overflow-x:clip}
 h1,h2,h3{font-family:var(--serif);line-height:1.3;margin:0}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -39,11 +40,11 @@ a{color:inherit;text-underline-offset:3px;text-decoration-color:var(--edge)}
 #day{margin:0;font-family:var(--serif);font-size:16px}
 #sync{margin-left:auto;color:var(--mute);font-size:14px}
 .top nav{display:flex;gap:4px;align-items:center}
-#add{display:flex;flex-wrap:wrap;gap:8px;margin-block:20px 6px}
+#add{display:flex;flex-wrap:wrap;gap:8px;margin-block:18px 4px}
 #links{flex:1 1 300px;height:50px;resize:vertical;min-height:50px;line-height:1.6;padding:11px 14px}
 #add button{min-height:50px}
 #collect{padding-inline:26px;font-size:16px}
-#hint{margin:0 0 6px;color:var(--mute);font-size:14px;min-height:1.6em}
+#hint{margin:0;color:var(--mute);font-size:14px;min-height:1.6em}
 #add.over #links,#add.over #pickNew{border-color:var(--red);background:var(--wash)}
 </style>
 <div class="wrap">
@@ -63,26 +64,46 @@ a{color:inherit;text-underline-offset:3px;text-decoration-color:var(--edge)}
 </div>
 
 <style>
-main{display:grid;grid-template-columns:316px minmax(0,1fr);gap:30px;align-items:start;padding-block:10px 60px}
+main{display:grid;grid-template-columns:clamp(340px,25vw,352px) minmax(0,1fr);gap:28px;align-items:start;padding-block:4px 12px}
+/* 看长稿时列表留在旁边。分好页的一屏放得下；排期不分页，太长就在里头滚。--lt 是列表离页面顶上多远，desk.js 量好了填进来 */
+#list{position:sticky;top:12px;padding:3px;margin:-3px}
+#list.scrolls{max-height:max(420px,calc(100dvh - var(--lt,180px) - 9px));overflow:hidden auto}
+#list.sizing{overflow:visible;max-height:none}
+.bar{display:flex;flex-wrap:wrap;align-items:end;gap:0 22px}
 .mk{flex:none;display:inline-grid;place-items:center;width:20px;height:20px;border:1px solid var(--edge);border-radius:2px;font:600 13px/1 var(--serif);color:var(--mute)}
 .mk.done{background:var(--red);border-color:var(--red);color:var(--on)}
 .mk.plan{border-color:var(--red);color:var(--red)}
 .mk.none{border-style:dotted}
 .mk.skip{border-color:transparent;text-decoration:line-through}
-.tabs{display:flex;gap:2px;border-bottom:1px solid var(--edge)}
+.tabs{flex:1 0 auto;display:flex;gap:2px;border-bottom:1px solid var(--edge)}
 .tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;padding:0 7px;color:var(--mute);gap:4px}
 .tabs button[aria-pressed=true]{color:var(--ink);border-color:var(--red);font-weight:600}
 .tabs small{font-size:13px;font-variant-numeric:tabular-nums}
-#find{width:100%;margin-block:12px 2px}
-#items h3{font-size:14px;color:var(--mute);font-weight:600;padding:14px 0 5px}
+.seek{flex:1 1 270px;display:flex;gap:6px;padding-top:12px}
+#find{flex:1 1 0}
+#topicOf{flex:none;max-width:132px;font-size:14px;padding:7px 6px}
+.cats{display:flex;flex-wrap:wrap;gap:4px;padding-top:9px}
+.cats button{min-height:30px;padding:0 6px;gap:4px;font-size:13px;border-color:var(--line)}
+.cats [aria-pressed=true]{border-color:var(--red);box-shadow:inset 0 0 0 1px var(--red);background:var(--wash);font-weight:600}
+.cats small{font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
+#items{padding-top:8px}
+#items h3{font-size:14px;color:var(--mute);font-weight:600;padding:10px 0 5px}
+#pager{display:flex;justify-content:center;align-items:center;gap:2px;padding-top:8px}
+#pager button{min-width:32px;min-height:34px;padding:0 4px;border-color:transparent;background:none;font-variant-numeric:tabular-nums}
+#pager button:hover:not(:disabled){background:var(--wash)}
+#pager [aria-current]{background:var(--ink);color:var(--bg);font-weight:600}
+#pager [aria-current]:hover:not(:disabled){background:var(--ink)}
+#pager span{width:32px;text-align:center;color:var(--mute)}
+#pager i{width:8px;height:8px;border:solid currentColor;border-width:0 0 1.5px 1.5px;transform:rotate(45deg) translate(1px,-1px)}
+#pager i.r{transform:rotate(225deg) translate(1px,-1px)}
 #items h3.now{color:var(--red)}
 #items ul{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
 #items li{border-bottom:1px solid var(--line)}
 .fold{width:100%;justify-content:flex-start;border:0;padding:0;margin-top:10px;color:var(--mute);font:600 14px/1.3 var(--serif)}
-.wk{display:flex;align-items:center;gap:2px;padding-top:10px;font-size:14px;color:var(--mute)}
+.wk{display:flex;align-items:center;gap:2px;font-size:14px;color:var(--mute)}.wk button{min-height:34px}
 .wk b{margin-right:auto;font-weight:600}
 .none{margin:0;padding:2px 0 4px;font-size:14px;color:var(--mute)}
-.it{white-space:normal;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 10px;width:100%;padding:10px 8px;border:0;border-radius:0;text-align:left;justify-items:start}
+.it{white-space:normal;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 10px;width:100%;padding:8px;border:0;border-radius:0;text-align:left;justify-items:start}
 .it[aria-current=true]{background:var(--wash)}
 .it .nm{font-size:15px;line-height:1.45;overflow-wrap:anywhere}
 .it[aria-current=true] .nm{font-weight:600}
@@ -90,25 +111,33 @@ main{display:grid;grid-template-columns:316px minmax(0,1fr);gap:30px;align-items
 .it .sb.bad{color:var(--red)}
 .it .on1{grid-column:1/-1;font-size:13px;line-height:1.5;color:var(--mute);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .it .ms{grid-column:2;grid-row:1;display:flex;gap:3px;padding-top:1px}
+/* 稿件列表里，名字占满一行，印章放到下一行 */
+.it.row{gap:0 10px;padding:6px 8px;align-items:center}
+.row[aria-current=true]{box-shadow:inset 3px 0 var(--red)}.row[aria-current=true] .nm{font-weight:400}
+.row .nm{grid-column:1/-1}.row .sb{line-height:1.55}.row .ms{grid-row:2;padding:0}.on1.why{-webkit-line-clamp:3}
 .mk.draft{border:1px dashed var(--red);color:var(--red)}
 .dft{border-left:3px solid var(--red);background:var(--wash)}.dft .it{background:none}
 .it .on1.all{display:block}
-.dops{display:flex;align-items:center;gap:2px;padding:0 4px 6px}
-.dops button{min-height:32px;font-size:13px}
-.dops select{font-size:13px;padding:3px 4px;min-height:32px;color:var(--mute);border-color:var(--line)}
-.settle{margin:14px 0 6px}
+.dft .it{padding:7px 8px 2px}
+.dops{display:flex;align-items:center;gap:2px;padding:0 4px 4px}
+.dops button{min-height:30px;font-size:13px}
+.dops select{font-size:13px;padding:2px 4px;min-height:30px;color:var(--mute);border-color:var(--line)}
+/* 草案再长，定下来的那个钮也总在眼前 */
+.settle{position:sticky;bottom:-3px;z-index:2;background:var(--bg);padding-block:9px}
+.nb{margin:4px 0 0;padding:8px 0 2px;border-top:1px solid var(--line);font-size:14px;color:var(--mute)}.nb b{font:600 14px/1.6 var(--serif);margin-right:8px}
 .empty{padding:22px 4px;color:var(--mute);max-width:34em}
 .empty button{margin-top:10px}
 </style>
 <main class="wrap">
 <section id="list" aria-label="稿件">
-  <div class="tabs" id="tabs"></div>
-  <input id="find" type="search" placeholder="找标题、主题或体裁" aria-label="找稿件">
+  <div class="bar"><div class="tabs" id="tabs"></div><div class="seek"><input id="find" type="search" placeholder="找标题、主题或体裁" aria-label="找稿件"><select id="topicOf" aria-label="只看一个主题" hidden></select></div></div>
+  <div class="cats" id="cats" role="group" aria-label="适合发到哪里" hidden></div>
   <div id="items"></div>
+  <nav id="pager" aria-label="翻页" hidden></nav>
 </section>
 
 <style>
-#slip{border:1px solid var(--red);outline:3px solid var(--red);outline-offset:3px;margin:6px;padding:0}
+#slip{border:1px solid var(--red);outline:3px solid var(--red);outline-offset:3px;margin:6px;padding:0;scroll-margin-top:16px}
 #back{display:none;margin:10px 0 0 10px}
 .head{padding:16px 22px 13px}
 .line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;align-items:start}
@@ -313,12 +342,16 @@ details>summary.b{padding:0 13px}
 #toast{position:fixed;z-index:9;left:50%;bottom:22px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;max-width:min(92vw,640px);padding:9px 10px 9px 18px;background:var(--ink);color:var(--bg);border-radius:4px;font-size:15px}
 #toast button,#toast .b{background:none;border-color:color-mix(in srgb,var(--bg) 45%,transparent);color:inherit;min-height:32px}
 #small{display:none;position:fixed;z-index:8;right:16px;top:12px}
+#home{display:none;position:fixed;z-index:7;left:14px;bottom:14px;box-shadow:0 4px 16px rgb(60 20 10/.18)}
 body.big .top,body.big #add,body.big #hint,body.big #list,body.big .head{display:none}
 body.big #small{display:inline-flex}
 body.big main{grid-template-columns:minmax(0,1fr);padding-block:8px 20px}
 body.big #gz iframe,body.big #reader{height:calc(100dvh - 110px);max-height:none}
-@media(max-width:1020px){main{grid-template-columns:minmax(0,1fr);gap:0}#slip{display:none}body.open #slip{display:block}body.open #list{display:none}#back{display:inline-flex}#slip{position:relative}.line{display:block}.acts{position:absolute;right:12px;top:10px}}
-@media(pointer:coarse){.refs button{height:28px;padding:0 8px}.ln{min-height:0}}
+@media(max-width:1020px){main{grid-template-columns:minmax(0,1fr);gap:0}#list,#list.scrolls{position:static;max-height:none;overflow:visible}.bar+.cats[hidden]+#items{padding-top:12px}#slip{display:none}body.open #slip{display:block}body.open #list{display:none}#back,body.open #home{display:inline-flex}body.big #home{display:none}#slip{position:relative}.line{display:block}.acts{position:absolute;right:12px;top:10px}}
+@media(min-width:680px) and (max-width:1020px){.seek{padding:0}.duo ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.duo li:nth-child(odd){padding-right:12px}.duo li:nth-child(even){padding-left:12px}}
+/* 窗口矮：顶上收紧，多放一行 */
+@media(max-height:760px) and (min-width:641px){.top{padding-block:8px 5px}.top h1{font-size:23px}#add{margin-block:13px 2px}#links{height:42px;min-height:42px;padding-block:7px}#add button{min-height:42px}}
+@media(pointer:coarse){#pager button{min-width:36px;min-height:44px}.cats button{min-height:40px;padding:0 9px}.wk button,.dops button,.dops select{min-height:40px}.refs button{height:28px;padding:0 8px}.ln{min-height:0}}
 @media(max-width:640px){.verdict{grid-template-columns:minmax(0,1fr)}.one{font-size:19px}.wb{grid-template-columns:minmax(0,1fr)}.rec .end{margin-left:0}.flow li{grid-template-columns:46px minmax(0,1fr)}.pr{grid-template-columns:26px minmax(0,1fr);gap:0 10px}.pr .t{grid-column:2;border:0!important;padding:4px 0 0!important}.nm2 td:nth-child(3),.nm2 th:nth-child(3){display:none}.blk li{grid-template-columns:26px minmax(0,1fr) auto;gap:0 10px}.head,#draft{padding-inline:16px}#name{font-size:20px}#stages button{padding:8px 10px 9px;grid-template-columns:minmax(0,1fr)}#stages i{display:none}#sync{margin-left:0;width:100%;order:3}.top h1{font-size:25px}.top nav{margin-left:auto}.top nav .b{display:none}#links{flex-basis:100%}#collect{margin-left:auto}.plats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.plats .mk{display:none}.plats button{padding:5px 10px;justify-content:flex-start}.copy li{grid-template-columns:minmax(0,1fr) auto}.copy li>div{grid-column:1/-1;grid-row:2}.lead .end{margin-left:0}}
 </style>
   <div id="nums" hidden></div>
@@ -338,6 +371,7 @@ body.big #gz iframe,body.big #reader{height:calc(100dvh - 110px);max-height:none
 <input id="numfile" type="file" accept=".xls,.xlsx,.csv,.tsv,image/*" multiple hidden aria-label="选后台数据">
 <input id="pic" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden aria-label="选配图">
 <button type="button" id="small" data-act="big">缩回去</button>
+<button type="button" id="home" hidden>回到列表</button>
 <div id="toast" role="status" hidden></div>
 <script type="module" src="desk.js"></script>
 </body>

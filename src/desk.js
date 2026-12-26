@@ -20,6 +20,7 @@ import {
 import { compose, isNew, isOurs, layoutOf, srcText, viewText, zhText } from './page.js';
 import { digestPrompt, live, readDigest, sameText } from './translate.js';
 import * as P from './pics.js';
+import { numbers, split } from './pager.js';
 import { draft as draftOf, fitOf, openDays, other as nextFor, readFits } from './plan.js';
 import { setup as setupReaders } from './readers.js';
 import { isSheet } from './sheet.js';
@@ -125,6 +126,9 @@ const keep = () => store.set('prefs', prefs);
 const S = {
   rows: [],
   q: '',
+  cat: '', // 补发里看哪一类
+  topic: '', // 全部和存档里只看哪个主题
+  show: '', // 列表翻到有这一篇的那一页
   week: 0,
   docs: new Map(),
   copied: new Set(),
@@ -181,7 +185,7 @@ function put(el, html) {
   el.innerHTML = html;
   const b = id && $(id);
   if (!b) return;
-  b.focus();
+  b.focus({ preventScroll: true });
   if (!half) return;
   // 正在写的那一格，写到一半的字和光标都留着
   b.value = half[0];
@@ -669,14 +673,14 @@ function groupOf(r) {
 const once = r => !stored(r) && doneOn(r).length === 1 && !planOn(r).length && PLATS.some(p => !stOf(r, p.k));
 // 补发：按适不适合 Medium 分开。已经发过 Medium 的，单列在后面
 const ONCE = [
-  ['适合发 Medium', 'md', f => f.md === 3],
-  ['可以发 Medium', 'md', f => f.md === 2],
-  ['先放一放', 'md', f => f.md === 1],
-  ['挑几条写短评，发 Substack', 'ss', f => f.ss > 1],
-  ['不用再发', '', () => true],
-  ['只发过 Medium', 'gz', () => false],
+  { n: '适合发 Medium', k: 'md', is: f => f.md === 3 },
+  { n: '可以发 Medium', k: 'md', is: f => f.md === 2 },
+  { n: '先放一放', k: 'md', is: f => f.md === 1 },
+  { n: '写短评', k: 'ss', is: f => f.ss > 1, tip: '每篇挑几条写成短评，发到 Substack' },
+  { n: '不用再发', k: '', is: () => true },
+  { n: '只发过 Medium', k: 'gz', is: () => false },
 ];
-const onceOf = r => (stOf(r, 'md') ? '只发过 Medium' : ONCE.find(g => g[2](fit(r)))[0]);
+const onceOf = r => (stOf(r, 'md') ? '只发过 Medium' : ONCE.find(g => g.is(fit(r))).n);
 const GROUPS = [
   ['ready', '可以发了'],
   ['proof', '等你对读'],
@@ -843,7 +847,7 @@ function weekHTML() {
   return (
     `<div class="wk"><b>${a.getMonth() + 1} 月 ${a.getDate()} 日至 ${z.getMonth() + 1} 月 ${z.getDate()} 日</b><button type="button" class="quiet" data-act="week" data-n="-1">上一周</button><button type="button" class="quiet" data-act="week" data-n="1">下一周</button></div>` +
     (plan.length
-      ? `<p class="none"><b>草案：${many}。</b>还没写进台账，改好再点最下面的按钮。${by.gz ? '' : '公众号留给当天的新稿。'}${S.fitState === 'bad' ? badFit() : ''}</p>`
+      ? `<p class="none"${by.gz ? '' : ' title="公众号留给当天的新稿"'}><b>草案：${many}。</b>还没写进台账。${S.fitState === 'bad' ? badFit() : ''}</p>`
       : '') +
     days
       .filter(v => v.l.length || v.k === today() || plan.some(q => q.d === v.k))
@@ -876,37 +880,42 @@ const planDay = r =>
     .map(p => dateOf(r, p.k))
     .filter(Boolean)
     .sort()[0];
+// 列表里的一行。k 是补发里要发到的平台：那里的印章都一样，不摆，地方让给理由
 function item(r, k) {
-  const plan = planDay(r),
+  const again = typeof k === 'string',
+    plan = planDay(r),
     run = work.lineOf(r.id),
-    miss = !run && work.missOf(r.id);
-  const s = r.p['稿件状态'],
-    w = r.p['值不值得译'],
-    read = !run && !miss && (s === '已解读' || stored(r));
-  const sub =
-    run ||
-    (miss
-      ? '没取到原文'
-      : [
-          ['收件', '翻译中'].includes(s) && s,
-          read && s === '已解读' && w,
-          needs(r).join('、'),
-          plan && whenText(plan),
-          r.p['主题'],
-          r.p['体裁'],
-          typeof k === 'string' && nums.brief(r),
-        ]
-          .filter(Boolean)
-          .join(' · '));
-  const more = typeof k === 'string' ? fit(r).why : read && r.p['一句话'];
-  return `<li><button type="button" class="it" data-act="pick" data-id="${r.id}"${typeof k === 'string' && k ? ` data-k="${k}"` : ''} aria-current="${r.id === prefs.sel}"><span class="nm">${esc(nameOf(r))}</span><span class="ms">${PLATS.map(p => mark(r, p)).join('')}</span><span class="sb${miss ? ' bad' : ''}">${esc(sub)}</span>${more ? `<span class="on1">${esc(more)}</span>` : ''}</button></li>`;
+    miss = !run && work.missOf(r.id),
+    s = r.p['稿件状态'],
+    read = !run && !miss && (s === '已解读' || stored(r)),
+    dots = l => l.filter(Boolean).join(' · '),
+    sub =
+      run ||
+      (miss
+        ? '没取到原文'
+        : again
+          ? ''
+          : dots([
+              ['收件', '翻译中'].includes(s) && s,
+              read && s === '已解读' && r.p['值不值得译'],
+              needs(r).join('、'),
+              plan && whenText(plan),
+              r.p['主题'],
+              r.p['体裁'],
+            ])),
+    why = again ? fit(r).why || '' : '',
+    more = again
+      ? [dots([needs(r).join('、'), !why.includes(r.p['体裁']) && r.p['体裁'], nums.brief(r)]), why].filter(Boolean).join('　') // 理由里说过体裁的，不再写一遍
+      : read && r.p['一句话'];
+  return `<li><button type="button" class="it row" id="it-${r.id}" data-act="pick" data-id="${r.id}"${k ? ` data-k="${k}"` : ''} aria-current="${r.id === prefs.sel}"><span class="nm">${esc(nameOf(r))}</span>${sub || !again ? `<span class="sb${miss ? ' bad' : ''}">${esc(sub)}</span>` : ''}${again ? '' : `<span class="ms">${PLATS.map(p => mark(r, p)).join('')}</span>`}${more ? `<span class="on1${again ? ' why' : ''}">${esc(more)}</span>` : ''}</button></li>`;
 }
+const group = (head, l, k) => `<section>${head}<ul>${l.map(r => item(r, k)).join('')}</ul></section>`;
 function drawList() {
   put(
     $('tabs'),
     TABS.map(
       ([k, n, f]) =>
-        `<button type="button" data-act="tab" data-k="${k}" aria-pressed="${prefs.tab === k}">${n} <small>${k === 'week' ? S.rows.reduce((m, r) => m + planOn(r).length, 0) : S.rows.filter(f).length}</small></button>`,
+        `<button type="button" id="tab-${k}" data-act="tab" data-k="${k}" aria-pressed="${prefs.tab === k}">${n} <small>${k === 'week' ? S.rows.reduce((m, r) => m + planOn(r).length, 0) : S.rows.filter(f).length}</small></button>`,
     ).join(''),
   );
   const q = S.q.trim().toLowerCase(),
@@ -914,7 +923,32 @@ function drawList() {
   const hit = r =>
     !q ||
     [nameOf(r), r.p['主题'], r.p['体裁'], r.p['备注'], r.p['原文链接'], r.p['稿件状态'], r.p['一句话']].join(' ').toLowerCase().includes(q);
-  const rows = S.rows.filter(r => (q ? true : tab[2]?.(r)) && hit(r)).sort((a, b) => (b.p['序号'] || 0) - (a.p['序号'] || 0));
+  let rows = S.rows.filter(r => (q ? true : tab[2]?.(r)) && hit(r)).sort((a, b) => (b.p['序号'] || 0) - (a.p['序号'] || 0));
+  // 补发分几类，一次看一类
+  const kinds = q || prefs.tab !== 'once' ? [] : ONCE.map(c => ({ ...c, l: rows.filter(r => onceOf(r) === c.n) })).filter(c => c.l.length);
+  const cat = kinds.find(c => c.n === S.cat) || kinds.find(c => c.l.some(r => r.id === prefs.sel)) || kinds[0];
+  put(
+    $('cats'),
+    kinds
+      .map(
+        (c, i) =>
+          `<button type="button" id="cat-${i}" data-act="cat" data-k="${c.n}" aria-pressed="${c === cat}"${c.tip ? ` title="${c.tip}"` : ''}>${c.n} <small>${c.l.length}</small></button>`,
+      )
+      .join(''),
+  );
+  $('cats').hidden = !kinds.length;
+  // 全部和存档，可以只看一个主题
+  const many =
+    !q && ['all', 'store'].includes(prefs.tab)
+      ? [...TOPICS, ''].map(t => [t, rows.filter(r => (r.p['主题'] || '') === t).length]).filter(t => t[0] && t[1])
+      : [];
+  if (!many.some(t => t[0] === S.topic)) S.topic = '';
+  put(
+    $('topicOf'),
+    `<option value="">全部主题</option>${many.map(([t, n]) => `<option value="${t}"${t === S.topic ? ' selected' : ''}>${t}　${n}</option>`).join('')}`,
+  );
+  $('topicOf').hidden = many.length < 2 || rows.length < 13; // 一眼看得完的，不用挑
+  if (S.topic) rows = rows.filter(r => r.p['主题'] === S.topic);
   let h = '';
   if (!S.rows.length)
     h = `<div class="empty">${S.linking ? '正在连接你的 Notion 台账。' : mcp ? (S.loading ? '正在读台账。' : esc(S.fail || '台账里还没有稿子，在上面贴一个链接开始。')) : '这个页面要在 Claude 里打开，才能读写你的 Notion 台账。右边的排版现在就能用。'}</div>`;
@@ -924,28 +958,136 @@ function drawList() {
       ? `<div class="empty">没有找到“${esc(S.q.trim())}”。</div>`
       : (prefs.tab === 'hand' ? planLine() : '') +
         `<div class="empty">${{ store: '还没有存档的稿子。读完不想译、译完不想发的，点“存档”就到这里。', once: '没有等着补发的稿子。' }[prefs.tab] || '手上没有稿子。在上面贴一个链接，或者拖一份 PDF、截图进来。'}</div>`;
-  else if (prefs.tab === 'once' && !q)
+  else if (cat) {
     h =
       (S.fitState === 'bad' ? `<p class="none">${badFit()}${esc(S.fitFail)}</p>` : '') +
-      ONCE.map(([n, plat, f]) => {
-        const g = rows.filter(r => onceOf(r) === n).sort((x, y) => fit(x).rank - fit(y).rank);
-        return g.length ? `<h3>${n} ${g.length}</h3><ul>${g.map(r => item(r, plat)).join('')}</ul>` : '';
-      }).join('');
-  else if (prefs.tab === 'hand' && !q)
+      group(
+        '',
+        [...cat.l].sort((x, y) => fit(x).rank - fit(y).rank),
+        cat.k,
+      );
+  } else if (prefs.tab === 'hand' && !q)
     h =
       planLine() +
       GROUPS.map(([k, n]) => {
         const g = rows.filter(r => groupOf(r) === k);
         if (!g.length) return '';
         if (k === 'ready') g.sort((x, y) => ((planDay(x) || '9') < (planDay(y) || '9') ? -1 : 1));
-        if (k !== 'need') return `<h3>${n} ${g.length}</h3><ul>${g.map(r => item(r)).join('')}</ul>`;
-        const on = prefs.unfold || g.some(r => r.id === prefs.sel);
-        return `<button type="button" class="fold" data-act="fold" aria-expanded="${on}">${n} ${g.length}　${on ? '收起' : '展开'}</button>${on ? `<ul>${g.map(r => item(r)).join('')}</ul>` : ''}`;
+        if (k !== 'need') return group(`<h3>${n} ${g.length}</h3>`, g);
+        const on = prefs.unfold || g.some(r => r.id === prefs.sel),
+          bar = `<button type="button" class="fold" data-act="fold" aria-expanded="${on}">${n} ${g.length}　${on ? '收起' : '展开'}</button>`;
+        return on ? group(bar, g) : `<section data-u>${bar}</section>`;
       }).join('');
-  else
-    h = `<h3>${q ? `找到 ${rows.length} 篇` : { store: '不发的都在这里，随时能拿回来' }[prefs.tab] || '新的在上面'}</h3><ul>${rows.map(r => item(r)).join('')}</ul>`;
+  else h = group(q ? `<h3>找到 ${rows.length} 篇</h3>` : prefs.tab === 'store' ? '<h3>不发的都在这里，随时能拿回来</h3>' : '', rows);
+  $('items').classList.toggle('duo', !!q || ['once', 'store', 'all'].includes(prefs.tab));
   put($('items'), h);
+  fitList();
 }
+
+/* ---------- 翻页：先全排开量一遍，再一屏一页地摆 ---------- */
+const WIDE = matchMedia('(min-width:1021px)'), // 列表和稿签并排
+  TOUCH = matchMedia('(pointer:coarse)');
+const PG = { at: 0, tops: [], pages: [], html: null, size: '' }; // tops：每一页的第一篇
+let view = [innerWidth, innerHeight];
+function fitList() {
+  const box = $('items'),
+    nav = $('pager'),
+    list = $('list'),
+    main = list.parentElement,
+    units = [...box.querySelectorAll('section > ul > li, section[data-u]')],
+    idOf = i => units[i]?.querySelector('.it')?.dataset.id || '',
+    pageOf = id => (id ? PG.pages.findIndex(p => p.rows.some(i => idOf(i) === id)) : -1);
+  const rect = el => el.getBoundingClientRect(),
+    // 列表离页面顶上多远。提示写成两行时不算多出来的那一行，免得跟着跳
+    from = rect(main).top + scrollY + parseFloat(getComputedStyle(main).paddingTop) - Math.max(0, $('hint').offsetHeight - 24);
+  document.documentElement.style.setProperty('--lt', Math.round(from) + 'px');
+  if (!units.length) {
+    nav.hidden = true;
+    box.style.minHeight = '';
+    list.classList.add('scrolls');
+    PG.html = null;
+    S.show = '';
+    return;
+  }
+  if (!box.clientWidth) {
+    PG.html = null; // 窄屏正看着稿子，列表没有摆出来，回来再量
+    return;
+  }
+  // 宽度看列表的外框：里头的宽度，有没有滚动条不一样
+  const size = [...view, list.offsetWidth, Math.round(from)].join(),
+    sized = PG.size !== size;
+  if (sized || PG.html !== box._html) {
+    const was = list.scrollTop;
+    list.classList.add('sizing');
+    for (const el of box.querySelectorAll('section,li')) el.hidden = false;
+    box.style.minHeight = '';
+    const first = rect(box.querySelector('section')).top,
+      top = from - 3 + first - rect(list).top, // 3 是列表四周让给焦点框的边
+      bar = TOUCH.matches ? 54 : 44, // 翻页的那一行
+      least = 300, // 窗口再矮，也至少放四五篇
+      room = Math.max(least, view[1] - top - 13),
+      heads = new Map();
+    const rows = units.map(el => {
+      const s = el.closest('section'),
+        ul = s.querySelector('ul'),
+        r = rect(el);
+      if (!heads.has(s)) heads.set(s, ul ? rect(s).height - rect(ul).height : 0);
+      return { s, y: Math.round(r.top), h: r.height, head: heads.get(s) };
+    });
+    const whole = split(rows, room);
+    PG.pages = whole.length > 1 ? split(rows, Math.max(least, room - bar)) : whole;
+    const tall = Math.max(...PG.pages.map(p => p.h)),
+      paged = PG.pages.length > 1;
+    // 最后一页短一些，翻页的钮也不挪地方
+    if (paged) box.style.minHeight = Math.ceil(first - rect(box).top + tall) + 'px';
+    // 窗口太矮，四五篇也放不下的时候，才在列表里头滚
+    list.classList.toggle('scrolls', tall + (paged ? bar : 0) > view[1] - top);
+    if (sized) PG.at = Math.max(PG.at && pageOf(PG.tops[PG.at]), 0); // 窗口大小变了，原来那一页的第一篇还在眼前
+    PG.tops = PG.pages.map(p => idOf(p.rows[0]));
+    PG.html = box._html;
+    PG.size = size;
+    list.classList.remove('sizing');
+    list.scrollTop = was;
+  }
+  const n = PG.pages.length,
+    shown = pageOf(S.show);
+  S.show = '';
+  PG.at = Math.min(shown < 0 ? PG.at : shown, n - 1);
+  const on = new Set(PG.pages[PG.at].rows);
+  units.forEach((el, i) => {
+    el.hidden = !on.has(i);
+  });
+  for (const s of box.querySelectorAll('section:not([data-u])')) s.hidden = !s.querySelector('li:not([hidden])');
+  const btn = (i, id, name, text, more = '') =>
+    `<button type="button" id="pg-${id}" data-act="turn" data-n="${i}" aria-label="${name}"${more}>${text}</button>`;
+  put(
+    nav,
+    n < 2
+      ? ''
+      : btn(PG.at - 1, 'prev', '上一页', '<i></i>', PG.at ? '' : ' disabled') +
+          numbers(n, PG.at)
+            .map(i => (i < 0 ? '<span>…</span>' : btn(i, i, `第 ${i + 1} 页`, i + 1, i === PG.at ? ' aria-current="page"' : '')))
+            .join('') +
+          btn(PG.at + 1, 'next', '下一页', '<i class="r"></i>', PG.at < n - 1 ? '' : ' disabled'),
+  );
+  nav.hidden = n < 2;
+}
+addEventListener('resize', () => {
+  // 手机上地址栏一收、键盘一弹，高度就变，不跟着重排
+  if (TOUCH.matches && innerWidth === view[0]) return;
+  view = [innerWidth, innerHeight];
+  fitList();
+});
+// 列表收起又摆出来、上面那一格被拉高，都再量一次
+let lastBox = '';
+const remeasure = new ResizeObserver(() => {
+  const w = $('tabs').clientWidth,
+    v = w + ' ' + $('add').offsetHeight;
+  if (v === lastBox) return;
+  lastBox = v;
+  if (w) fitList();
+});
+for (const k of ['tabs', 'add']) remeasure.observe($(k));
 
 /* ---------- 画：稿签 ---------- */
 const pick = (id, list, v, none) =>
@@ -2051,7 +2193,7 @@ function reset(id, wait) {
 }
 function goto(id, list) {
   nums.close();
-  prefs.sel = id || null;
+  prefs.sel = S.show = id || null;
   S.alts = '';
   keep();
   document.body.classList.toggle('open', !!id && !list);
@@ -2151,13 +2293,27 @@ Object.assign(act, {
     if (k) prefs.plat = k;
     else if (wait.length && !wait.some(p => p.k === prefs.plat)) prefs.plat = wait[0].k;
     goto(id);
-    if (matchMedia('(max-width:1020px)').matches) $('slip').scrollIntoView();
+    // 窄屏换成了稿子，宽屏可能正滚在上一篇的半中间：都回到这一篇的开头
+    if (!WIDE.matches || $('slip').getBoundingClientRect().top < 0) $('slip').scrollIntoView();
   },
   tab({ k }) {
     prefs.tab = k;
-    S.q = $('find').value = '';
+    S.q = $('find').value = S.topic = S.show = '';
+    S.cat = ONCE[0].n;
+    PG.at = 0;
     keep();
     drawList();
+  },
+  cat({ k }) {
+    S.cat = k;
+    PG.at = 0;
+    drawList();
+  },
+  turn({ n }) {
+    PG.at = Number(n);
+    S.show = PG.tops[n]; // 正好要重新量的时候，也翻到要看的那一篇
+    fitList();
+    if ($('list').getBoundingClientRect().top < 0) $('list').scrollIntoView();
   },
   fold() {
     prefs.unfold = !prefs.unfold;
@@ -2668,16 +2824,27 @@ $('pickNew').onclick = () => {
 };
 $('find').addEventListener('input', e => {
   S.q = e.target.value;
+  PG.at = 0;
+  drawList();
+});
+$('topicOf').addEventListener('change', e => {
+  S.topic = e.target.value;
+  PG.at = 0;
   drawList();
 });
 $('undo').onclick = undo;
 $('refresh').onclick = () => (mcp ? load() : boot());
-$('back').onclick = () => {
-  pull();
-  nums.close();
-  document.body.classList.remove('open');
-  $('list').scrollIntoView();
-};
+for (const k of ['back', 'home'])
+  $(k).onclick = () => {
+    pull();
+    nums.close();
+    document.body.classList.remove('open');
+    $('list').scrollIntoView();
+  };
+// 稿子开头那个“回到列表”滚出去了，左下角再给一个
+new IntersectionObserver(([e]) => {
+  $('home').hidden = e.isIntersecting || !e.boundingClientRect.width;
+}).observe($('back'));
 $('file').onchange = e => {
   const l = [...e.target.files];
   e.target.value = '';
@@ -2791,6 +2958,8 @@ async function boot() {
     act.pick({ id: r.id });
   } else if (prefs.sel && rowOf(prefs.sel)) {
     document.body.classList.toggle('open', !!S.reopen);
+    if (WIDE.matches) S.show = prefs.sel; // 稿签上摆着上次那一篇，左边也翻到它
+    drawList();
     open(prefs.sel);
   } else {
     prefs.sel = null;
