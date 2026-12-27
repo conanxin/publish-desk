@@ -1260,6 +1260,7 @@ function drawSheet() {
       $('sheet'),
       `<div class="shelf"><p><b>${sent ? `${sent} 发过，别的不发了` : '存档了，没有发布'}</b><span>${[work.pairOf(id)?.view && '解读', work.pairOf(id) && '原文', doc && '译文和排版', doc && P.figures(doc.text).length && '配图'].filter(Boolean).join('、') || '这一行'}都在 Notion 里，换电脑也能看。</span></p><a class="b" href="${pageURL(r)}" target="_blank" rel="noopener">在 Notion 里看</a><button type="button" data-act="unstore">拿回来发布</button></div>`,
     );
+    put($('tools'), '');
     drawSaid();
     return;
   }
@@ -1313,7 +1314,9 @@ function drawSheet() {
   const line = ([k, n]) =>
     k === 'cover'
       ? `<li><b>${n}</b><div>${cover ? `<img class="th" data-cover="${cover.length}" alt=""><small>${doc.cover ? '你选的封面' : '用第一张配图'}，${{ gz: '上传后在后台裁', md: '粘贴带不过去，存下来传到副标题下面' }[p.k] || '粘贴带不过去，存下来再上传'}</small>` : '<small>没有配图，封面要自己找一张</small>'}</div><button type="button" data-act="figsave" data-no="cover"${cover ? '' : ' disabled'}>存到电脑</button></li>`
-      : `<li><b>${n}</b><div>${cell(k)}</div><button type="button" data-act="copy" data-k="${k}" class="${S.copied.has(key(k)) ? 'ok' : next === k && !done ? 'go' : ''}"${(k === 'url' ? web(doc.url) : k === 'title' || k === 'digest' ? doc[k].trim() : doc.text.trim()) ? '' : ' disabled'}>${S.copied.has(key(k)) ? '复制过了' : '复制'}</button></li>`;
+      : `<li><b>${n}</b><div>${cell(k)}</div>${copyBtn(k, S.copied.has(key(k)) ? '复制过了' : '复制')}</li>`;
+  const copyBtn = (k, t) =>
+    `<button type="button" data-act="copy" data-k="${k}" class="${S.copied.has(key(k)) ? 'ok' : next === k && !done ? 'go' : ''}"${(k === 'url' ? web(doc.url) : k === 'title' || k === 'digest' ? doc[k].trim() : doc.text.trim()) ? '' : ' disabled'}>${t}</button>`;
   const list = doc
     ? `<ol class="copy">${main.map(line).join('')}</ol>${rest.length ? `<details class="other"${S.parts === id ? ' open' : ''}><summary>改标题和副标题，或者分开复制</summary><ol class="copy">${rest.map(line).join('')}</ol></details>` : ''}`
     : '';
@@ -1334,6 +1337,18 @@ function drawSheet() {
       ? `<p class="sug"><b>${dayText(d)}发${gapTo(p.s)}</b><span>到那天打开，它摆在最前面${!doc && ['file', 'page'].includes(bodyAt(r)) ? '，稿子也取好了' : ''}。现在不用做什么。</span></p>`
       : '';
   put($('sheet'), ahead + list + `<div class="rec">${rec}</div>`);
+  // 往下读的时候，“预览”那一行停在最上面，带着同样的几个按钮
+  put(
+    $('tools'),
+    !doc
+      ? ''
+      : (p.k === 'md' ? '' : '复制') +
+          main
+            .filter(([k]) => k !== 'cover')
+            .map(([k, n]) => copyBtn(k, (p.k === 'md' ? '复制' : '') + n + (S.copied.has(key(k)) ? ' ✓' : '')))
+            .join('') +
+          `<a class="b" href="${p.open}" target="_blank" rel="noopener">${p.go}</a>`,
+  );
   const th = $('sheet').querySelector('[data-cover]');
   if (th && !th.src) th.src = cover;
   drawSaid();
@@ -1398,6 +1413,11 @@ function drawFigs() {
         : '配图还没放进来',
     open = none || bad.length || off.length ? true : prefs.figs !== false;
   el.hidden = false;
+  if (none && !less)
+    return put(
+      el,
+      `<div class="bare"><b>没有配图</b>${b('figadd', '加一张图', '', '')}${web(url) && !busy ? b('hunt', '到原网页找') : ''}</div>`,
+    );
   put(
     el,
     `<details${open ? ' open' : ''}><summary>${title}</summary>${figs.length + off.length ? `<ol>${[...bad, ...figs.filter(f => has(f.no))].map(card).join('')}${off.map(extra).join('')}</ol>` : ''}${less ? `<p class="tip">${esc(less)}</p>` : ''}<div class="lead">${less ? `<a class="b" href="${esc(r.p['译稿页'])}" target="_blank" rel="noopener">打开译稿页</a><button type="button" data-act="file">选排版文件</button>` : ''}${b('figadd', '加一张图', '', '')}${web(url) && !busy && (none || !off.length) ? b('hunt', none ? '到原网页找' : '到原网页再找找') : ''}${bad.filter(f => !gone(f.no)).length > 1 && !busy ? b('figtry', '没取到的都再取一次') : ''}</div></details>`,
@@ -1717,18 +1737,30 @@ HTMLAnchorElement.prototype.click=function(){if(!this.download)return click.call
 let last='',at=0;window.confirm=m=>{const n=Date.now();if(m===last&&n-at<8000){last='';return true}last=m;at=n;tell({desk:'say',text:m+' 要继续就再点一次。'});return false};
 window.alert=m=>tell({desk:'say',text:String(m)});window.prompt=()=>null})()`;
 const SKIN =
-  'header{display:none!important}#new,#readLink,#editLink{display:none!important}main{padding-top:14px!important}#editArea,article{scroll-margin-top:0!important}html.lite #editArea,html.lite article>.sub>strong,html.lite #width{display:none!important}html.lite main{display:block!important;max-width:820px!important;padding-top:10px!important}html.lite article{margin:0!important;height:calc(100dvh - 20px)!important}html.lite article>.sub{justify-content:flex-end}html.lite #paper{max-width:677px!important}';
+  'header{display:none!important}#new,#readLink,#editLink{display:none!important}main{padding-top:14px!important}#editArea,article{scroll-margin-top:0!important}html.lite #editArea,html.lite article>.sub>strong,html.lite #width{display:none!important}html.lite,html.lite body{height:auto!important;min-height:0!important;overflow:hidden!important}html.lite main{display:block!important;max-width:820px!important;padding-top:10px!important}html.lite article{display:block!important;margin:0!important;height:auto!important;min-height:0!important}html.lite #view{height:auto!important;overflow:visible!important}html.lite #paper{min-height:0!important}html.lite #out img{pointer-events:none}@media(min-width:861px){html:not(.lite) main{max-width:none!important;padding-block:12px!important}html:not(.lite) #editArea:not(:has(#workReview[open])),html:not(.lite) article{height:calc(100dvh - 24px)!important;min-height:560px!important}html:not(.lite) #digest{height:auto!important;min-height:64px!important;max-height:90px;field-sizing:content}html:not(.lite) #note{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}}@media(max-width:860px){html:not(.lite) article{order:1!important}}html.lite article>.sub{justify-content:flex-end}html.lite #paper{max-width:677px!important}';
 let template = null,
   frameFor = null,
   frameTimer;
 const frame = () => $('gz').querySelector('iframe');
+const tuning = () => !!S.tune && prefs.plat === 'gz';
+// 公众号那一版在框里。框跟着正文长高，整页只有一条滚动条。改版式时占满窗口，不用量
+const grow = () => {
+  const f = frame(),
+    m = f?.contentDocument?.querySelector('main');
+  if (m) f.style.height = tuning() ? '' : Math.ceil(m.getBoundingClientRect().bottom) + 2 + 'px';
+};
 const lite = () => {
+  const on = tuning();
+  document.body.classList.toggle('tune', on);
   try {
-    frame()?.contentDocument?.documentElement.classList.toggle('lite', !prefs.tune);
+    frame()?.contentDocument?.documentElement.classList.toggle('lite', !on);
+    grow();
   } catch {
     /* 模板还没出来 */
   }
-  $('tune').textContent = prefs.plat !== 'gz' ? (S.opts ? '收起选项' : '选项') : prefs.tune ? '收起编辑区' : '改版式';
+  $('tune').className = on ? 'go' : 'quiet';
+  $('tune').textContent = prefs.plat !== 'gz' ? (S.opts ? '收起选项' : '选项') : on ? '改好了' : '改版式';
+  $('peek').querySelector('h3').textContent = on ? '改版式' : '预览';
 };
 async function mount(id) {
   const doc = S.docs.get(id);
@@ -1754,6 +1786,7 @@ async function mount(id) {
   el('edit').textContent = doc.text;
   el('out').replaceChildren();
   el('state').textContent = '从发布台载入';
+  el('note').title = el('note').textContent.trim();
   for (const k of ['heads', 'notes', 'bookTitles', 'usePic', 'showArt']) el(k).toggleAttribute('checked', doc.opts[k] ?? true);
   const img = (x, css) => {
     const im = d.createElement('img');
@@ -1780,7 +1813,7 @@ async function mount(id) {
   const st = d.createElement('style');
   st.textContent = SKIN;
   d.head.append(st);
-  d.documentElement.classList.toggle('lite', !prefs.tune);
+  d.documentElement.classList.toggle('lite', !tuning());
   if (frameFor !== id) return;
   const f = Object.assign(document.createElement('iframe'), { title: '你的公众号排版模板' });
   f.setAttribute('allow', 'clipboard-write');
@@ -1794,6 +1827,18 @@ async function mount(id) {
         clearTimeout(frameTimer);
         frameTimer = setTimeout(() => changed(id), 700);
       });
+    w.document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && tuning() && !w.document.querySelector('dialog[open]')) act.tune();
+      // 框自己不滚。别的翻页键会传到外面这一页，空格不会
+      if (e.key === ' ' && !tuning() && e.target === w.document.body) {
+        e.preventDefault();
+        scrollBy({
+          top: innerHeight * (e.shiftKey ? -0.88 : 0.88),
+          behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth',
+        });
+      }
+    });
+    new w.ResizeObserver(grow).observe(w.document.querySelector('main'));
     lite();
     drawSheet();
   };
@@ -1866,6 +1911,10 @@ function drawDraft() {
   const at = work.drawStages();
   drawSync();
   drawSaid();
+  if (at !== 'lay' || !doc || stored(r)) {
+    S.tune = false;
+    document.body.classList.remove('tune');
+  }
   if (at !== 'lay') {
     conv = null;
     return;
@@ -1931,6 +1980,10 @@ function drawSaid() {
   );
 }
 function drawReader(doc) {
+  // 没有变就不重画，免得读到一半跳动，选中的字也还在
+  const now = [prefs.plat, conv.full, ...[...doc.art].map(([k, v]) => k + (v.src || '').length + (v.src || '').slice(-48))].join('|');
+  if ($('reader').firstChild && $('reader')._now === now) return;
+  $('reader')._now = now;
   const t = document.createElement('template');
   t.innerHTML = conv.full; // conv 里的文字都转义过
   const byURL = new Map(
@@ -1964,7 +2017,6 @@ function drawReader(doc) {
   const a = document.createElement('article');
   a.append(t.content);
   $('reader').replaceChildren(a);
-  $('reader').scrollTop = 0;
 }
 function drawDrop(r) {
   if (!r) {
@@ -2509,14 +2561,18 @@ Object.assign(act, {
     drawDraft();
   },
   tune() {
-    if (prefs.plat === 'gz') {
-      prefs.tune = !prefs.tune;
-      keep();
-    } else {
+    if (prefs.plat !== 'gz') {
       S.opts = !S.opts;
       $('opts').hidden = !S.opts;
+      return lite();
     }
+    if (!S.tune) S.back = scrollY; // 改完回到原来那一处
+    S.tune = !S.tune;
     lite();
+    if (!S.tune) scrollTo(0, S.back);
+  },
+  up() {
+    $('slip').scrollIntoView();
   },
   alts() {
     S.alts = S.alts === docId() ? '' : docId();
@@ -2748,6 +2804,7 @@ document.addEventListener('keydown', e => {
   }
   if (e.key === 'Escape') {
     if ($('more')?.open) $('more').open = false;
+    else if (tuning()) act.tune();
     else if (document.body.classList.contains('big')) act.big();
   }
 });
@@ -3047,6 +3104,10 @@ addEventListener('message', async e => {
   }
   if (data) save(String(e.data.name), data);
 });
+// “预览”那一行停在最上面了没有
+const stick = () => $('peek').classList.toggle('stuck', $('mark').getBoundingClientRect().top < 0);
+addEventListener('scroll', stick, { passive: true });
+new IntersectionObserver(stick).observe($('mark'));
 addEventListener('pagehide', () => {
   if (pull()) draftOut(frameFor);
 });

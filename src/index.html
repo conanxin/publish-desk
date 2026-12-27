@@ -29,6 +29,14 @@ a{color:inherit;text-underline-offset:3px;text-decoration-color:var(--edge)}
 .wrap{max-width:1480px;margin:auto;padding-inline:max(16px,2.4vw)}
 @media(pointer:coarse){button,.b{min-height:44px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+/* 改版式：占满整个窗口，外面不滚 */
+html:has(.tune){scrollbar-gutter:auto}body.tune{overflow:hidden}
+body.tune .top,body.tune #add,body.tune #hint,body.tune #list,body.tune .head,body.tune #stages,body.tune #plats,body.tune #sheet,body.tune #figs,body.tune #warn,body.tune #small,body.tune #home,body.tune #back,body.tune .tools,body.tune .up{display:none!important}
+body.tune #slip{position:fixed!important;inset:7px;z-index:6;margin:0;background:var(--bg)}
+body.tune #slip,body.tune #draft,body.tune #lay,body.tune #work,body.tune #gz{display:flex!important;flex-direction:column;flex:1;min-height:0}
+body.tune #draft{padding:0 12px 12px}
+body.tune .peek{position:static;flex:none;box-shadow:none}
+body.tune #gz iframe{flex:1;height:auto!important;min-height:0}
 </style>
 </head>
 <body>
@@ -298,6 +306,7 @@ details>summary.b{padding:0 13px}
 .alts button{white-space:normal;text-align:left;min-height:32px;font-size:14px}
 .rec .end{margin-left:auto}
 .shelf{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:12px 16px;background:var(--wash);margin-bottom:4px}.shelf p{margin:0 auto 0 0}.shelf b{font:600 17px/1.5 var(--serif);margin-right:12px}.shelf span{font-size:14px;color:var(--mute)}
+.bare{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}.bare b{font:600 16px/1.6 var(--serif);margin-right:6px}
 .figs{border-top:1px solid var(--line);margin-top:12px;padding-top:6px}.figs summary{font:600 16px/1.6 var(--serif)}
 .figs ol{list-style:none;display:flex;gap:14px;margin:4px 0 6px;padding:2px 2px 9px;overflow-x:auto}
 .figs li{flex:none;width:min(392px,100%);display:grid;grid-template-columns:132px minmax(0,1fr);gap:5px 12px;align-content:start;font-size:13px}
@@ -311,9 +320,17 @@ details>summary.b{padding:0 13px}
 .rec .end{margin-left:auto}
 .rec details{flex:none}.rec details[open]{flex:1 1 100%;order:9}
 .rec details[open]>div{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding-bottom:6px}
-.peek{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin:14px 0 8px}
+/* 预览整篇铺开，跟着整页滚。这一行读到哪里都停在最上面，带着复制 */
+#mark{display:block;height:1px;margin:7px 0 -1px}
+.peek{position:sticky;top:0;z-index:3;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-height:54px;padding:8px 0;background:var(--bg)}
 .peek h3{font-size:17px;margin-right:auto}
-.opts{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;font-size:14px}
+.tools,.up{display:none}
+.stuck{box-shadow:0 1px 0 var(--line)}
+.stuck h3{margin-right:6px}
+.stuck .up{display:inline-flex}
+.stuck .tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-right:auto;font-size:14px;color:var(--mute)}
+.tools .ok{color:var(--mute)}
+.opts{flex:1 1 100%;display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;font-size:14px}
 .opts label{display:flex;align-items:center;gap:6px;min-height:32px}
 .opts input[type=checkbox]{width:17px;height:17px;accent-color:var(--red);margin:0}
 .opts input[type=text]{font-size:14px;padding:4px 8px;width:min(100%,290px)}
@@ -324,8 +341,8 @@ details>summary.b{padding:0 13px}
 #drop p{margin:0;max-width:44em}
 #drop details{width:100%}
 #drop textarea{width:100%;min-height:130px;font-size:15px;margin-bottom:8px}
-#gz iframe{display:block;width:100%;height:min(86vh,980px);border:1px solid var(--line);background:#fff}
-#reader{max-height:min(86vh,980px);overflow:auto;border:1px solid var(--line);padding:30px max(20px,6%)}
+#gz iframe{display:block;width:100%;height:80vh;border:1px solid var(--line);background:#fff}
+#reader{border:1px solid var(--line);padding:30px max(20px,6%)}
 #reader article{max-width:680px;margin:auto;font-size:17px;line-height:1.85;overflow-wrap:anywhere}
 #reader h1{font-size:30px;margin-bottom:10px}#reader h2{font-size:22px;margin:34px 0 10px}#reader h4{font-size:17px;margin:20px 0 10px;color:var(--mute);font-weight:600}
 #reader p{margin:0 0 19px}#reader blockquote{margin:22px 0;padding-left:18px;border-left:3px solid var(--ink);font-size:18px}#reader hr{border:0;text-align:center;margin:30px 0}#reader hr::before{content:"· · ·"}
@@ -346,13 +363,13 @@ details>summary.b{padding:0 13px}
 body.big .top,body.big #add,body.big #hint,body.big #list,body.big .head{display:none}
 body.big #small{display:inline-flex}
 body.big main{grid-template-columns:minmax(0,1fr);padding-block:8px 20px}
-body.big #gz iframe,body.big #reader{height:calc(100dvh - 110px);max-height:none}
+body.big .peek{padding-right:104px}
 @media(max-width:1020px){main{grid-template-columns:minmax(0,1fr);gap:0}#list,#list.scrolls{position:static;max-height:none;overflow:visible}.bar+.cats[hidden]+#items{padding-top:12px}#slip{display:none}body.open #slip{display:block}body.open #list{display:none}#back,body.open #home{display:inline-flex}body.big #home{display:none}#slip{position:relative}.line{display:block}.acts{position:absolute;right:12px;top:10px}}
 @media(min-width:680px) and (max-width:1020px){.seek{padding:0}.duo ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.duo li:nth-child(odd){padding-right:12px}.duo li:nth-child(even){padding-left:12px}}
 /* 窗口矮：顶上收紧，多放一行 */
 @media(max-height:760px) and (min-width:641px){.top{padding-block:8px 5px}.top h1{font-size:23px}#add{margin-block:13px 2px}#links{height:42px;min-height:42px;padding-block:7px}#add button{min-height:42px}}
 @media(pointer:coarse){#pager button{min-width:36px;min-height:44px}.cats button{min-height:40px;padding:0 9px}.wk button,.dops button,.dops select{min-height:40px}.refs button{height:28px;padding:0 8px}.ln{min-height:0}}
-@media(max-width:640px){.verdict{grid-template-columns:minmax(0,1fr)}.one{font-size:19px}.wb{grid-template-columns:minmax(0,1fr)}.rec .end{margin-left:0}.flow li{grid-template-columns:46px minmax(0,1fr)}.pr{grid-template-columns:26px minmax(0,1fr);gap:0 10px}.pr .t{grid-column:2;border:0!important;padding:4px 0 0!important}.nm2 td:nth-child(3),.nm2 th:nth-child(3){display:none}.blk li{grid-template-columns:26px minmax(0,1fr) auto;gap:0 10px}.head,#draft{padding-inline:16px}#name{font-size:20px}#stages button{padding:8px 10px 9px;grid-template-columns:minmax(0,1fr)}#stages i{display:none}#sync{margin-left:0;width:100%;order:3}.top h1{font-size:25px}.top nav{margin-left:auto}.top nav .b{display:none}#links{flex-basis:100%}#collect{margin-left:auto}.plats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.plats .mk{display:none}.plats button{padding:5px 10px;justify-content:flex-start}.copy li{grid-template-columns:minmax(0,1fr) auto}.copy li>div{grid-column:1/-1;grid-row:2}.lead .end{margin-left:0}}
+@media(max-width:640px){.stuck h3,.tools .b,.stuck #tune,.stuck .opts{display:none}.stuck,.stuck .tools{flex-wrap:nowrap;gap:5px;white-space:nowrap}.stuck .tools{min-width:0;overflow-x:auto;scrollbar-width:none}.stuck button{flex:none;padding-inline:9px}.verdict{grid-template-columns:minmax(0,1fr)}.one{font-size:19px}.wb{grid-template-columns:minmax(0,1fr)}.rec .end{margin-left:0}.flow li{grid-template-columns:46px minmax(0,1fr)}.pr{grid-template-columns:26px minmax(0,1fr);gap:0 10px}.pr .t{grid-column:2;border:0!important;padding:4px 0 0!important}.nm2 td:nth-child(3),.nm2 th:nth-child(3){display:none}.blk li{grid-template-columns:26px minmax(0,1fr) auto;gap:0 10px}.head,#draft{padding-inline:16px}#name{font-size:20px}#stages button{padding:8px 10px 9px;grid-template-columns:minmax(0,1fr)}#stages i{display:none}#sync{margin-left:0;width:100%;order:3}.top h1{font-size:25px}.top nav{margin-left:auto}.top nav .b{display:none}#links{flex-basis:100%}#collect{margin-left:auto}.plats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.plats .mk{display:none}.plats button{padding:5px 10px;justify-content:flex-start}.copy li{grid-template-columns:minmax(0,1fr) auto}.copy li>div{grid-column:1/-1;grid-row:2}.lead .end{margin-left:0}}
 </style>
   <div id="nums" hidden></div>
   <div id="draft">
@@ -362,7 +379,7 @@ body.big #gz iframe,body.big #reader{height:calc(100dvh - 110px);max-height:none
       <div class="plats" id="plats" role="group" aria-label="平台"></div>
       <div id="sheet"></div>
       <div id="drop" hidden></div>
-      <div id="work" hidden><div class="figs" id="figs" hidden></div><div class="peek"><h3>预览</h3><div class="opts" id="opts"></div><button type="button" class="quiet" id="tune" data-act="tune">改版式</button></div><ul class="warn" id="warn" hidden></ul><div id="gz"></div><div id="reader" tabindex="0" aria-label="预览"></div></div>
+      <div id="work" hidden><div class="figs" id="figs" hidden></div><i id="mark"></i><div class="peek" id="peek"><h3>预览</h3><div class="tools" id="tools"></div><button type="button" class="quiet" id="tune" data-act="tune">改版式</button><button type="button" class="up" data-act="up">回到上面</button><div class="opts" id="opts"></div></div><ul class="warn" id="warn" hidden></ul><div id="gz"></div><div id="reader" role="region" aria-label="预览"></div></div>
     </div>
   </div>
 </section>
